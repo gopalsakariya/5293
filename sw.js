@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gopal-intel-suite-v6.0.0';
+const CACHE_NAME = 'gopal-intel-suite-v6.0.1';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -56,23 +56,21 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network-First with Offline Cache Fallback (prevents stale cached JS after updates)
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

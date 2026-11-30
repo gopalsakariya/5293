@@ -630,7 +630,7 @@ export function renderIntelGraph(container, params = null) {
     showToast('Entity graph cleared.', 'info');
   });
 
-  /* --- Geospatial Map Renderer (Leaflet.js — Permanent Zero-Key Basemap Fix) --- */
+  /* --- Geospatial Map Renderer (Leaflet.js — Zero-Key OpenStreetMap + Esri Satellite) --- */
   function refreshPinsLayer() {
     const tbody = container.querySelector('#geoPinsTableBody');
     const pins = storage.getGeoPins();
@@ -698,7 +698,7 @@ export function renderIntelGraph(container, params = null) {
     const startCenter = pins.length ? [pins[0].lat, pins[0].lon] : [22.3039, 70.8022];
     const startZoom = pins.length ? 6 : 5;
 
-    // 3 Free Zero-Key Basemaps (Fixes CARTO "API key required" permanently)
+    // 3 Free Zero-Key Basemaps (Zero CARTO dependency)
     const darkOsm = window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 19,
