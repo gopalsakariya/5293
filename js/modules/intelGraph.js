@@ -1,6 +1,8 @@
 import { apiManager } from '../core/apiManager.js';
 import { storage } from '../core/storage.js';
 import { exporter } from '../core/export.js';
+import { localBridge } from '../core/localBridge.js';
+import { MACHINES, getTransformsForType } from '../core/transformEngine.js';
 import { showToast, pivotTo } from '../core/router.js';
 
 const NODE_COLORS = {
@@ -11,6 +13,12 @@ const NODE_COLORS = {
   breach: '#f43f5e',
   cve: '#f59e0b',
   phone: '#ec4899',
+  company: '#14b8a6',
+  person: '#a855f7',
+  username: '#6366f1',
+  crypto: '#eab308',
+  asn: '#0ea5e9',
+  location: '#22c55e',
   entity: '#94a3b8'
 };
 
@@ -34,6 +42,27 @@ function compassDirection(deg) {
   return dirs[Math.round(((deg % 360) / 22.5)) % 16];
 }
 
+function ensureDarkOsmStyle() {
+  if (document.getElementById('gopal-dark-osm-style')) return;
+  const style = document.createElement('style');
+  style.id = 'gopal-dark-osm-style';
+  style.textContent = `
+    .leaflet-tile-pane .dark-osm-tiles {
+      filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%) saturate(85%);
+    }
+    .leaflet-control-layers {
+      background: #111622 !important;
+      color: #e2e8f0 !important;
+      border: 1px solid rgba(148, 163, 184, 0.25) !important;
+      border-radius: 8px !important;
+    }
+    .leaflet-control-layers-separator {
+      border-top-color: rgba(148, 163, 184, 0.2) !important;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 export function renderIntelGraph(container, params = null) {
   let cy = null;
   let map = null;
@@ -46,21 +75,52 @@ export function renderIntelGraph(container, params = null) {
   const defaultDate = nowLocal.toISOString().slice(0, 10);
   const defaultTime = `${String(nowLocal.getHours()).padStart(2, '0')}:${String(nowLocal.getMinutes()).padStart(2, '0')}`;
 
+  ensureDarkOsmStyle();
+
+  const entityTypeOptions = Object.keys(NODE_COLORS)
+    .map((t) => `<option value="${t}">${t.charAt(0).toUpperCase() + t.slice(1)}</option>`)
+    .join('');
+
   container.innerHTML = `
     <div class="tabs" id="visualTabs">
       <button class="tab-btn ${activeTab === 'graph' ? 'active' : ''}" data-tab="graph">
-        <i class="fa-solid fa-diagram-project"></i> Entity Link Graph (Maltego-Style)
+        <i class="fa-solid fa-diagram-project"></i> Maltego Transform Graph &amp; Machines
       </button>
       <button class="tab-btn ${activeTab === 'map' ? 'active' : ''}" data-tab="map">
         <i class="fa-solid fa-map-location-dot"></i> Geospatial Map, Overpass &amp; SunCalc Chronolocation
       </button>
     </div>
 
-    <!-- 1. Entity Link Graph Panel -->
+    <!-- 1. Maltego Transform & Machine Workbench Panel -->
     <div id="panel-graph" style="display:${activeTab === 'graph' ? 'flex' : 'none'}; flex-direction:column; gap:16px;">
+
+      <!-- Automated Maltego Machines Bar -->
+      <div class="card" style="border-color: rgba(6, 182, 212, 0.35);">
+        <div class="card-header">
+          <div class="card-title"><i class="fa-solid fa-gears" style="color:var(--accent-amber);"></i> Automated Maltego Machines (Multi-Hop Macros)</div>
+          <span class="badge badge-warning">5 Built-In Machines • Browser-Native</span>
+        </div>
+        <div class="form-row">
+          <div class="form-group" style="flex:1.4;">
+            <label class="form-label">Select Machine</label>
+            <select id="machineSelect" class="select">
+              ${MACHINES.map((m) => `<option value="${m.id}">${escapeHtml(m.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group" style="flex:2;">
+            <label class="form-label">Seed Entity</label>
+            <input type="text" id="machineSeedInput" class="input mono" placeholder="${escapeHtml(MACHINES[0].placeholder)}">
+          </div>
+          <button id="runMachineBtn" class="btn btn-primary"><i class="fa-solid fa-play"></i> Run Machine</button>
+        </div>
+        <div id="machineDescText" class="card-desc">${escapeHtml(MACHINES[0].desc)}</div>
+        <div id="machineLogOut" class="code-box" style="display:none; max-height:130px; overflow-y:auto;"></div>
+      </div>
+
+      <!-- Main Graph Card -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title"><i class="fa-solid fa-share-nodes" style="color:var(--accent-cyan);"></i> Interactive Entity Link Graph</div>
+          <div class="card-title"><i class="fa-solid fa-share-nodes" style="color:var(--accent-cyan);"></i> Interactive Entity Link Graph (<span id="graphStatsBadge">0 nodes • 0 links</span>)</div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <select id="graphLayoutSelect" class="select" style="width:140px; padding:6px 10px;">
               <option value="cose">Force-Directed</option>
@@ -68,66 +128,55 @@ export function renderIntelGraph(container, params = null) {
               <option value="circle">Circular</option>
               <option value="grid">Grid</option>
             </select>
+            <button id="fitGraphBtn" class="btn btn-secondary btn-sm" title="Fit to Screen"><i class="fa-solid fa-expand"></i></button>
             <button id="syncCasesToGraphBtn" class="btn btn-secondary btn-sm"><i class="fa-solid fa-arrows-rotate"></i> Sync Casebook</button>
-            <button id="exportGraphPngBtn" class="btn btn-secondary btn-sm"><i class="fa-solid fa-image"></i> Export PNG</button>
+            <button id="exportGraphPngBtn" class="btn btn-secondary btn-sm"><i class="fa-solid fa-image"></i> PNG</button>
             <button id="exportGraphJsonBtn" class="btn btn-secondary btn-sm"><i class="fa-solid fa-code"></i> JSON</button>
             <button id="clearGraphBtn" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i> Clear</button>
           </div>
         </div>
 
+        <!-- Manual Node & Link Creator -->
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Source Entity</label>
-            <input type="text" id="gSrcInput" class="input" placeholder="e.g., target.com">
+            <input type="text" id="gSrcInput" class="input" placeholder="e.g., razorpay.com or Infosys">
           </div>
-          <div class="form-group" style="max-width:140px;">
+          <div class="form-group" style="max-width:130px;">
             <label class="form-label">Source Type</label>
-            <select id="gSrcType" class="select">
-              <option value="domain">Domain</option>
-              <option value="ip">IP</option>
-              <option value="email">Email</option>
-              <option value="subdomain">Subdomain</option>
-              <option value="breach">Breach</option>
-              <option value="cve">CVE</option>
-              <option value="phone">Phone</option>
-              <option value="entity">Person / Org</option>
-            </select>
+            <select id="gSrcType" class="select">${entityTypeOptions}</select>
           </div>
-          <div class="form-group" style="max-width:140px;">
+          <div class="form-group" style="max-width:135px;">
             <label class="form-label">Relationship</label>
             <input type="text" id="gRelInput" class="input" value="LINKED_TO">
           </div>
           <div class="form-group">
-            <label class="form-label">Target Entity</label>
-            <input type="text" id="gDstInput" class="input" placeholder="e.g., 1.1.1.1 or admin@target.com">
+            <label class="form-label">Target Entity (Optional)</label>
+            <input type="text" id="gDstInput" class="input" placeholder="e.g., 1.1.1.1 or ceo@corp.com">
           </div>
-          <div class="form-group" style="max-width:140px;">
+          <div class="form-group" style="max-width:130px;">
             <label class="form-label">Target Type</label>
-            <select id="gDstType" class="select">
-              <option value="ip">IP</option>
-              <option value="email">Email</option>
-              <option value="domain">Domain</option>
-              <option value="subdomain">Subdomain</option>
-              <option value="breach">Breach</option>
-              <option value="cve">CVE</option>
-              <option value="phone">Phone</option>
-              <option value="entity">Person / Org</option>
-            </select>
+            <select id="gDstType" class="select">${entityTypeOptions}</select>
           </div>
-          <button id="addGraphEdgeBtn" class="btn btn-primary"><i class="fa-solid fa-plus"></i> Add Link</button>
+          <button id="addGraphEdgeBtn" class="btn btn-primary"><i class="fa-solid fa-plus"></i> Add</button>
         </div>
 
-        <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:11.5px; color:var(--text-secondary);">
+        <!-- Color Legend -->
+        <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color:var(--text-secondary);">
           ${Object.entries(NODE_COLORS)
             .map(
               ([k, col]) =>
-                `<span style="display:inline-flex; align-items:center; gap:5px; text-transform:capitalize;"><span style="width:10px; height:10px; border-radius:50%; background:${col}; display:inline-block;"></span>${k}</span>`
+                `<span style="display:inline-flex; align-items:center; gap:5px; text-transform:capitalize;"><span style="width:9px; height:9px; border-radius:50%; background:${col}; display:inline-block;"></span>${k}</span>`
             )
             .join('')}
         </div>
 
         <div id="cyContainer" class="graph-canvas"></div>
-        <div id="graphNodeInspector" class="card-desc">Click any node to inspect or pivot. Drag nodes to rearrange, scroll to zoom.</div>
+
+        <!-- Click-to-Transform Node Inspector -->
+        <div id="graphNodeInspector" class="card" style="background:var(--bg-input); padding:14px;">
+          <span class="card-desc">Click any node on the graph above to inspect its attributes and run live <strong>Maltego Transforms</strong> directly from the canvas.</span>
+        </div>
       </div>
     </div>
 
@@ -135,17 +184,18 @@ export function renderIntelGraph(container, params = null) {
     <div id="panel-map" style="display:${activeTab === 'map' ? 'flex' : 'none'}; flex-direction:column; gap:16px;">
       <div class="card">
         <div class="card-header">
-          <div class="card-title"><i class="fa-solid fa-earth-asia" style="color:var(--accent-emerald);"></i> Geospatial Intelligence Map</div>
+          <div class="card-title"><i class="fa-solid fa-earth-asia" style="color:var(--accent-emerald);"></i> Geospatial Intelligence Map (Dark OSM / Light OSM / Satellite)</div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <span class="badge badge-success">Zero API Key Required</span>
             <button id="exportPinsJsonBtn" class="btn btn-secondary btn-sm"><i class="fa-solid fa-code"></i> Export Pins JSON</button>
             <button id="clearPinsBtn" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i> Clear Pins</button>
           </div>
         </div>
 
-        <!-- Nominatim Address Search + Manual Pin -->
+        <!-- Photon/Nominatim Address Search + Manual Pin -->
         <div class="form-row">
           <div class="form-group" style="flex:2;">
-            <label class="form-label">Search City / Address / Landmark (Nominatim)</label>
+            <label class="form-label">Search City / Address / Landmark (Photon + Nominatim)</label>
             <div style="display:flex; gap:6px;">
               <input type="text" id="nomSearchInput" class="input" placeholder="e.g., Rajkot, Gujarat or Connaught Place, Delhi">
               <button id="runNomSearchBtn" class="btn btn-secondary"><i class="fa-solid fa-magnifying-glass"></i> Fly</button>
@@ -166,12 +216,12 @@ export function renderIntelGraph(container, params = null) {
           <button id="addManualPinBtn" class="btn btn-primary"><i class="fa-solid fa-location-dot"></i> Plot Pin</button>
         </div>
 
-        <div id="mapClickCoords" class="card-desc">Tip: Click anywhere on the map to pick coordinates for Overpass Landmark Search, Reverse Geocoding, or SunCalc Shadow Chronolocation.</div>
+        <div id="mapClickCoords" class="card-desc">Tip: Click anywhere on the map to pick coordinates for Overpass Landmark Search, Reverse Geocoding, or SunCalc Shadow Chronolocation. Use the top-right map icon to switch between Dark OSM, Light OSM, and Esri Satellite imagery.</div>
 
         <div id="leafletMap" class="geo-map"></div>
       </div>
 
-      <!-- NEW v5.0 GEOINT Tools Row: Overpass Landmark Finder + SunCalc Shadow Chronolocation -->
+      <!-- GEOINT Tools Row: Overpass Landmark Finder + SunCalc Shadow Chronolocation -->
       <div class="grid-2" style="margin-bottom:0;">
         <!-- A. OpenStreetMap Overpass Landmark Finder -->
         <div class="card">
@@ -270,16 +320,161 @@ export function renderIntelGraph(container, params = null) {
     });
   });
 
+  /* --- Machine Selector & Runner --- */
+  const machineSelect = container.querySelector('#machineSelect');
+  const machineSeedInput = container.querySelector('#machineSeedInput');
+  const machineDescText = container.querySelector('#machineDescText');
+  const machineLogOut = container.querySelector('#machineLogOut');
+  const runMachineBtn = container.querySelector('#runMachineBtn');
+
+  machineSelect.addEventListener('change', () => {
+    const m = MACHINES.find((x) => x.id === machineSelect.value);
+    if (!m) return;
+    machineSeedInput.placeholder = m.placeholder;
+    machineDescText.textContent = m.desc;
+  });
+
+  async function executeSelectedMachine() {
+    const m = MACHINES.find((x) => x.id === machineSelect.value);
+    const seed = machineSeedInput.value.trim();
+    if (!m || !seed) return showToast('Enter a seed entity for the machine.', 'warning');
+
+    runMachineBtn.disabled = true;
+    machineLogOut.style.display = 'block';
+    machineLogOut.textContent = `Starting ${m.name} on "${seed}"...`;
+
+    try {
+      const logs = await m.run(seed, (prog) => {
+        machineLogOut.textContent = `[Running] ${prog}`;
+      });
+      machineLogOut.textContent = `Completed ${m.name} on "${seed}":\n• ${logs.join('\n• ')}`;
+      storage.incrementStat('totalScans');
+      storage.addHistory(`Machine: ${m.name}`, seed, `${logs.length} transform step(s) executed`);
+      initGraph();
+      showToast(`${m.name} finished!`, 'success');
+    } catch (err) {
+      machineLogOut.textContent = `Machine Error: ${err.message}`;
+      showToast(err.message, 'error');
+    } finally {
+      runMachineBtn.disabled = false;
+    }
+  }
+
+  runMachineBtn.addEventListener('click', executeSelectedMachine);
+  machineSeedInput.addEventListener('keypress', (e) => e.key === 'Enter' && executeSelectedMachine());
+
+  /* --- Node Inspector & Live Maltego Transform Runner --- */
+  function renderNodeInspector(nodeData) {
+    const inspector = container.querySelector('#graphNodeInspector');
+    const transforms = getTransformsForType(nodeData.type);
+
+    let pivotHtml = '';
+    if (nodeData.type === 'domain' || nodeData.type === 'subdomain') {
+      pivotHtml += `<button class="pivot-chip" id="gPivProsp"><i class="fa-solid fa-user-tie"></i> Prospector</button>`;
+      pivotHtml += `<button class="pivot-chip" id="gPivDom"><i class="fa-solid fa-globe"></i> Domain Recon</button>`;
+    } else if (nodeData.type === 'ip') {
+      pivotHtml += `<button class="pivot-chip" id="gPivIp"><i class="fa-solid fa-network-wired"></i> IP &amp; DNSBL</button>`;
+    } else if (nodeData.type === 'email') {
+      pivotHtml += `<button class="pivot-chip" id="gPivEmail"><i class="fa-solid fa-user-shield"></i> Breach Scan</button>`;
+    }
+
+    inspector.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+          <div>
+            <span class="badge badge-info">${escapeHtml(nodeData.type)}</span>
+            <strong class="mono" style="margin-left:8px; color:var(--text-primary);">${escapeHtml(nodeData.label)}</strong>
+            <span class="mono" style="margin-left:8px; font-size:11px; color:var(--text-muted);">${escapeHtml(nodeData.id)}</span>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${pivotHtml}
+            <button class="btn btn-danger btn-xs" id="gDeleteNodeBtn"><i class="fa-solid fa-trash"></i> Remove Node</button>
+          </div>
+        </div>
+
+        <div>
+          <span class="form-label" style="display:block; margin-bottom:6px;">
+            Run Maltego Transform on this ${escapeHtml(nodeData.type)} (${transforms.length} available):
+          </span>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            ${
+              transforms.length
+                ? transforms
+                    .map((t) => {
+                      const disabled = t.requiresBridge && !localBridge.bridgeOnline;
+                      return `
+                        <button
+                          class="btn ${disabled ? 'btn-secondary' : 'btn-primary'} btn-xs"
+                          data-run-transform="${t.id}"
+                          title="${escapeHtml(t.desc)}"
+                          ${disabled ? 'disabled style="opacity:0.45;"' : ''}
+                        >
+                          <i class="fa-solid ${t.icon}"></i> ${escapeHtml(t.label)}
+                        </button>
+                      `;
+                    })
+                    .join('')
+                : '<span class="card-desc">No automated transforms registered for this entity type.</span>'
+            }
+          </div>
+        </div>
+        <div id="transformRunLog" class="card-desc"></div>
+      </div>
+    `;
+
+    inspector.querySelector('#gPivProsp')?.addEventListener('click', () => pivotTo('prospector', { domain: nodeData.id, autoRun: true }));
+    inspector.querySelector('#gPivDom')?.addEventListener('click', () => pivotTo('domain-intel', { domain: nodeData.id, autoRun: true }));
+    inspector.querySelector('#gPivIp')?.addEventListener('click', () => pivotTo('network-archive', { ip: nodeData.id, autoRun: true }));
+    inspector.querySelector('#gPivEmail')?.addEventListener('click', () => pivotTo('breach-intel', { email: nodeData.id, autoRun: true }));
+
+    inspector.querySelector('#gDeleteNodeBtn')?.addEventListener('click', () => {
+      const g = storage.getGraphData();
+      const filtered = {
+        nodes: g.nodes.filter((n) => n.id !== nodeData.id),
+        edges: g.edges.filter((e) => e.source !== nodeData.id && e.target !== nodeData.id)
+      };
+      localStorage.setItem('gopal_osint_graph_v3', JSON.stringify(filtered));
+      initGraph();
+      inspector.innerHTML = `<span class="card-desc">Node removed. Click another node to inspect or run transforms.</span>`;
+    });
+
+    inspector.querySelectorAll('[data-run-transform]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const t = transforms.find((x) => x.id === btn.dataset.runTransform);
+        if (!t) return;
+        const logEl = inspector.querySelector('#transformRunLog');
+        btn.disabled = true;
+        logEl.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin"></i> Running <strong>${escapeHtml(t.label)}</strong> on <span class="mono">${escapeHtml(nodeData.label)}</span>...`;
+
+        try {
+          const msg = await t.run(nodeData);
+          storage.incrementStat('totalScans');
+          storage.addHistory(`Transform: ${t.id}`, nodeData.id, msg);
+          initGraph();
+          logEl.innerHTML = `<span class="badge badge-success">DONE</span> <span style="margin-left:6px;">${escapeHtml(msg)}</span>`;
+          showToast(msg, 'success');
+        } catch (err) {
+          logEl.innerHTML = `<span style="color:var(--accent-rose);"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(err.message)}</span>`;
+          showToast(err.message, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   /* --- Graph Renderer (Cytoscape.js) --- */
   function initGraph() {
     const cyEl = container.querySelector('#cyContainer');
-    const inspector = container.querySelector('#graphNodeInspector');
+    const statsBadge = container.querySelector('#graphStatsBadge');
+    const data = storage.getGraphData();
+    if (statsBadge) statsBadge.textContent = `${data.nodes.length} nodes • ${data.edges.length} links`;
+
     if (!cyEl || typeof window.cytoscape === 'undefined') {
       if (cyEl) cyEl.innerHTML = `<p class="card-desc" style="padding:30px; text-align:center;">Cytoscape.js CDN unavailable offline.</p>`;
       return;
     }
 
-    const data = storage.getGraphData();
     const elements = [
       ...data.nodes.map((n) => ({
         data: { id: n.id, label: n.label, type: n.type || 'entity', color: NODE_COLORS[n.type] || NODE_COLORS.entity }
@@ -338,29 +533,7 @@ export function renderIntelGraph(container, params = null) {
     });
 
     cy.on('tap', 'node', (evt) => {
-      const d = evt.target.data();
-      let pivotBtnHtml = '';
-      if (d.type === 'domain' || d.type === 'subdomain') {
-        pivotBtnHtml = `<button class="pivot-chip" id="gPivDom"><i class="fa-solid fa-globe"></i> Domain Recon</button>`;
-      } else if (d.type === 'ip') {
-        pivotBtnHtml = `<button class="pivot-chip" id="gPivIp"><i class="fa-solid fa-network-wired"></i> IP &amp; Shodan</button>`;
-      } else if (d.type === 'email') {
-        pivotBtnHtml = `<button class="pivot-chip" id="gPivEmail"><i class="fa-solid fa-user-shield"></i> Breach Scan</button>`;
-      }
-
-      inspector.innerHTML = `
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
-          <div>
-            <span class="badge badge-info">${escapeHtml(d.type)}</span>
-            <strong class="mono" style="margin-left:8px; color:var(--text-primary);">${escapeHtml(d.label)}</strong>
-          </div>
-          <div style="display:flex; gap:6px;">${pivotBtnHtml}</div>
-        </div>
-      `;
-
-      inspector.querySelector('#gPivDom')?.addEventListener('click', () => pivotTo('domain-intel', { domain: d.id, autoRun: true }));
-      inspector.querySelector('#gPivIp')?.addEventListener('click', () => pivotTo('network-archive', { ip: d.id, autoRun: true }));
-      inspector.querySelector('#gPivEmail')?.addEventListener('click', () => pivotTo('breach-intel', { email: d.id, autoRun: true }));
+      renderNodeInspector(evt.target.data());
     });
   }
 
@@ -416,6 +589,7 @@ export function renderIntelGraph(container, params = null) {
     if (cy) cy.layout({ name: container.querySelector('#graphLayoutSelect').value, animate: true, padding: 36 }).run();
   });
 
+  container.querySelector('#fitGraphBtn').addEventListener('click', () => cy?.fit(undefined, 36));
   container.querySelector('#syncCasesToGraphBtn').addEventListener('click', syncCasebookToGraph);
 
   container.querySelector('#addGraphEdgeBtn').addEventListener('click', () => {
@@ -434,7 +608,7 @@ export function renderIntelGraph(container, params = null) {
     container.querySelector('#gSrcInput').value = '';
     container.querySelector('#gDstInput').value = '';
     initGraph();
-    showToast('Entity link added.', 'success');
+    showToast('Entity added. Click it to run Maltego Transforms!', 'success');
   });
 
   container.querySelector('#exportGraphPngBtn').addEventListener('click', () => {
@@ -456,7 +630,7 @@ export function renderIntelGraph(container, params = null) {
     showToast('Entity graph cleared.', 'info');
   });
 
-  /* --- Geospatial Map Renderer (Leaflet.js) --- */
+  /* --- Geospatial Map Renderer (Leaflet.js — Permanent Zero-Key Basemap Fix) --- */
   function refreshPinsLayer() {
     const tbody = container.querySelector('#geoPinsTableBody');
     const pins = storage.getGeoPins();
@@ -524,16 +698,51 @@ export function renderIntelGraph(container, params = null) {
     const startCenter = pins.length ? [pins[0].lat, pins[0].lon] : [22.3039, 70.8022];
     const startZoom = pins.length ? 6 : 5;
 
-    map = window.L.map(mapEl).setView(startCenter, startZoom);
+    // 3 Free Zero-Key Basemaps (Fixes CARTO "API key required" permanently)
+    const darkOsm = window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+      className: 'dark-osm-tiles'
+    });
 
-    window.L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    const lightOsm = window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 19
-    }).addTo(map);
+    });
+
+    const esriSat = window.L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        attribution: 'Tiles &copy; Esri',
+        maxZoom: 19
+      }
+    );
+
+    map = window.L.map(mapEl, {
+      center: startCenter,
+      zoom: startZoom,
+      layers: [darkOsm]
+    });
 
     pinsLayer = window.L.layerGroup().addTo(map);
     overpassLayer = window.L.layerGroup().addTo(map);
     sunLayer = window.L.layerGroup().addTo(map);
+
+    window.L.control
+      .layers(
+        {
+          'Dark Map (OSM)': darkOsm,
+          'Standard Map (OSM)': lightOsm,
+          'Satellite (Esri Imagery)': esriSat
+        },
+        {
+          'Intel Pins': pinsLayer,
+          'Overpass Landmarks': overpassLayer,
+          'SunCalc Vectors': sunLayer
+        },
+        { position: 'topright' }
+      )
+      .addTo(map);
 
     refreshPinsLayer();
 
@@ -541,7 +750,6 @@ export function renderIntelGraph(container, params = null) {
       map.fitBounds(pins.map((p) => [p.lat, p.lon]), { padding: [40, 40], maxZoom: 12 });
     }
 
-    // Click anywhere on map to populate Lat/Lon & offer Reverse Geocode
     map.on('click', (e) => {
       const lat = e.latlng.lat.toFixed(6);
       const lon = e.latlng.lng.toFixed(6);
@@ -575,7 +783,6 @@ export function renderIntelGraph(container, params = null) {
     return { lat: 22.3039, lon: 70.8022 };
   }
 
-  // Nominatim Forward Geocode Search
   const runNomSearch = async () => {
     const q = container.querySelector('#nomSearchInput').value.trim();
     if (!q) return showToast('Enter a city, address, or landmark.', 'warning');
@@ -597,7 +804,6 @@ export function renderIntelGraph(container, params = null) {
   container.querySelector('#runNomSearchBtn').addEventListener('click', runNomSearch);
   container.querySelector('#nomSearchInput').addEventListener('keypress', (e) => e.key === 'Enter' && runNomSearch());
 
-  // Manual Pin Plot
   container.querySelector('#addManualPinBtn').addEventListener('click', () => {
     const lat = parseFloat(container.querySelector('#pinLat').value);
     const lon = parseFloat(container.querySelector('#pinLon').value);
@@ -612,7 +818,6 @@ export function renderIntelGraph(container, params = null) {
     showToast('Pin plotted on map.', 'success');
   });
 
-  // Overpass Landmark Finder (NEW v5.0)
   container.querySelector('#runOverpassBtn').addEventListener('click', async () => {
     const { lat, lon } = getSelectedCoords();
     const radius = Number(container.querySelector('#overpassRadius').value) || 1000;
@@ -628,7 +833,6 @@ export function renderIntelGraph(container, params = null) {
       overpassLayer?.clearLayers();
 
       if (map && typeof window.L !== 'undefined') {
-        // Draw search radius circle
         window.L.circle([lat, lon], {
           radius,
           color: '#06b6d4',
@@ -682,7 +886,6 @@ export function renderIntelGraph(container, params = null) {
     container.querySelector('#overpassOutput').textContent = 'Overpass layer cleared.';
   });
 
-  // SunCalc Shadow & Chronolocation Lab (NEW v5.0)
   container.querySelector('#runSunCalcBtn').addEventListener('click', () => {
     if (typeof window.SunCalc === 'undefined') {
       return showToast('SunCalc.js CDN unavailable offline.', 'error');
@@ -699,7 +902,6 @@ export function renderIntelGraph(container, params = null) {
     const times = window.SunCalc.getTimes(dt, lat, lon);
 
     const altDeg = (pos.altitude * 180) / Math.PI;
-    // SunCalc azimuth is clockwise from South; +180 converts to standard Compass Bearing (0°=North)
     const sunBearingDeg = ((pos.azimuth * 180) / Math.PI + 180 + 360) % 360;
     const shadowBearingDeg = (sunBearingDeg + 180) % 360;
     const isDaylight = altDeg > 0;
@@ -713,12 +915,10 @@ export function renderIntelGraph(container, params = null) {
 
       window.L.circleMarker([lat, lon], { radius: 6, color: '#f59e0b', fillColor: '#f59e0b', fillOpacity: 1 }).addTo(sunLayer);
 
-      // Amber line toward the Sun
       window.L.polyline([[lat, lon], sunEnd], { color: '#f59e0b', weight: 3, dashArray: '6, 4' })
         .bindTooltip(`Sun Direction: ${sunBearingDeg.toFixed(1)}° (${compassDirection(sunBearingDeg)})`, { permanent: false })
         .addTo(sunLayer);
 
-      // Cyan line showing Cast Shadow direction
       window.L.polyline([[lat, lon], shadowEnd], { color: '#06b6d4', weight: 3.5 })
         .bindTooltip(`Cast Shadow Direction: ${shadowBearingDeg.toFixed(1)}° (${compassDirection(shadowBearingDeg)})`, { permanent: false })
         .addTo(sunLayer);

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "The Gopal Intel Suite — Zero-CORS Companion",
-  "version": "1.0.0",
-  "description": "Enables zero-CORS direct website crawling, live username probing, and 1-click LinkedIn People extraction for The Gopal Intel Suite.",
+  "version": "1.1.0",
+  "description": "Enables zero-CORS direct website crawling, live username probing, 1-click LinkedIn People extraction, and MCA21/ZaubaCorp/Tofler corporate tab extraction for The Gopal Intel Suite.",
   "permissions": ["tabs", "scripting"],
   "host_permissions": ["<all_urls>"],
   "background": {

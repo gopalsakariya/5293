@@ -1,10 +1,11 @@
 import { storage } from './storage.js';
 
 /**
- * Unified Hybrid Transport Layer v5.0
+ * Unified Hybrid Transport Layer v6.0
  * Auto-detects:
  *   1. Unpacked Chrome/Edge Companion Extension (via window.postMessage) — works on BOTH localhost & GitHub Pages
- *   2. Local Python Companion Bridge (default http://localhost:8787) — unlocks Playwright, SMTP verify & CLI OSINT tools
+ *   2. Local Python Companion Bridge (default http://localhost:8787) — unlocks Playwright, SMTP verify,
+ *      custom-header JSON proxy & CLI OSINT tools
  */
 
 const DEFAULT_BRIDGE_URL = 'http://localhost:8787';
@@ -31,7 +32,7 @@ class LocalBridge {
 
       if (msg.type === 'GOPAL_EXT_PONG') {
         this.extensionDetected = true;
-        this.extensionVersion = msg.version || '1.0.0';
+        this.extensionVersion = msg.version || '1.1.0';
         window.dispatchEvent(new CustomEvent('gopal-bridge-status'));
         return;
       }
@@ -45,7 +46,6 @@ class LocalBridge {
       }
     });
 
-    // Ping extension on load
     this.pingExtension();
   }
 
@@ -69,9 +69,6 @@ class LocalBridge {
     });
   }
 
-  /**
-   * CORS-free fetch routed through the Chrome/Edge Companion Extension
-   */
   async extFetch(url, options = {}) {
     return this.sendToExtension('FETCH', {
       url,
@@ -80,16 +77,14 @@ class LocalBridge {
     });
   }
 
-  /**
-   * Live DOM extraction from any open LinkedIn People/Search tab via Extension
-   */
   async extScrapeOpenLinkedInTab() {
     return this.sendToExtension('SCRAPE_LINKEDIN_TAB', {}, 12000);
   }
 
-  /**
-   * Probe Local Python Companion Bridge health & installed CLI OSINT tools
-   */
+  async extScrapeMcaTab() {
+    return this.sendToExtension('SCRAPE_MCA_TAB', {}, 12000);
+  }
+
   async checkPythonBridge() {
     const base = this.getBridgeUrl();
     const controller = new AbortController();
@@ -111,9 +106,6 @@ class LocalBridge {
     }
   }
 
-  /**
-   * Crawl a URL via Local Python Bridge (supports optional Playwright JS rendering)
-   */
   async bridgeCrawl(url, usePlaywright = false) {
     const base = this.getBridgeUrl();
     const res = await fetch(
@@ -123,9 +115,18 @@ class LocalBridge {
     return res.json();
   }
 
-  /**
-   * Execute an installed local CLI OSINT tool via Python Bridge
-   */
+  async bridgeProxyJson(url, headers = {}) {
+    const base = this.getBridgeUrl();
+    const res = await fetch(`${base}/proxy-json`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, headers })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Proxy JSON failed (HTTP ${res.status})`);
+    return data.data;
+  }
+
   async bridgeRunTool(tool, target, extra = '') {
     const base = this.getBridgeUrl();
     const res = await fetch(`${base}/run-tool`, {
@@ -138,9 +139,6 @@ class LocalBridge {
     return data;
   }
 
-  /**
-   * Perform direct MX + SMTP RCPT TO verification via Local Python Bridge
-   */
   async bridgeSmtpVerify(email) {
     const base = this.getBridgeUrl();
     const res = await fetch(`${base}/smtp-check?email=${encodeURIComponent(email)}`);
@@ -149,9 +147,6 @@ class LocalBridge {
     return data;
   }
 
-  /**
-   * Live Username Status Probe (uses Extension first, then Python Bridge)
-   */
   async probeProfileUrl(url) {
     if (this.extensionDetected) {
       const res = await this.extFetch(url);

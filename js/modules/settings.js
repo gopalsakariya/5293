@@ -1,6 +1,7 @@
 import { API_VAULT } from '../config/keys.js';
 import { apiManager } from '../core/apiManager.js';
 import { localBridge } from '../core/localBridge.js';
+import { localRegistry } from '../core/localRegistry.js';
 import { storage } from '../core/storage.js';
 import { cryptoUtils } from '../core/crypto.js';
 import { exporter } from '../core/export.js';
@@ -111,6 +112,33 @@ export function renderSettings(container) {
         </div>
       </div>
 
+      <!-- NEW v6.0: Optional Government Registry API Keys -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><i class="fa-solid fa-scale-balanced" style="color:var(--accent-emerald);"></i> Optional Government Corporate Registry Keys (v6.0)</div>
+          <span class="badge badge-success">Free Official Registrations</span>
+        </div>
+        <p class="card-desc">Configure free official keys for live OGD India MCA queries, UK Companies House directors/PSCs, and custom SEC EDGAR compliance User-Agent.</p>
+        <div class="grid-2" style="margin-bottom:0;">
+          <div class="form-group">
+            <label class="form-label">OGD India (data.gov.in) API Key</label>
+            <input type="password" id="optDataGovKey" class="input" value="${escapeHtml(optionalKeys.dataGovInKey || '')}" placeholder="Free API key from data.gov.in dashboard">
+          </div>
+          <div class="form-group">
+            <label class="form-label">OGD India MCA Resource UUID (Optional Override)</label>
+            <input type="text" id="optDataGovResId" class="input mono" value="${escapeHtml(optionalKeys.dataGovInResourceId || '')}" placeholder="4dbe5667-7b6b-41d7-82af-211562424d9a (default)">
+          </div>
+          <div class="form-group">
+            <label class="form-label">UK Companies House REST API Key</label>
+            <input type="password" id="optUkChKey" class="input" value="${escapeHtml(optionalKeys.ukCompaniesHouseKey || '')}" placeholder="Free key from developer.company-information.service.gov.uk">
+          </div>
+          <div class="form-group">
+            <label class="form-label">US SEC EDGAR Compliance User-Agent</label>
+            <input type="text" id="optSecUserAgent" class="input mono" value="${escapeHtml(optionalKeys.secUserAgent || '')}" placeholder="YourName/1.0 (you@yourdomain.com)">
+          </div>
+        </div>
+      </div>
+
       <!-- Optional Threat, Sanctions & Intelligence Keys (v5.0) -->
       <div class="card">
         <div class="card-header">
@@ -189,9 +217,9 @@ export function renderSettings(container) {
     <!-- 3. Workspace Maintenance -->
     <div id="spanel-maintenance" class="card" style="display:none;">
       <div class="card-header">
-        <div class="card-title"><i class="fa-solid fa-database" style="color:var(--accent-rose);"></i> Local Storage &amp; Data Hygiene</div>
+        <div class="card-title"><i class="fa-solid fa-database" style="color:var(--accent-rose);"></i> Local Storage, IndexedDB &amp; Cache Hygiene</div>
       </div>
-      <div class="grid-3" style="margin-bottom:0;">
+      <div class="grid-4" style="margin-bottom:0;">
         <div class="card" style="background:var(--bg-input);">
           <strong>Clear Audit History</strong>
           <p class="card-desc">Deletes all recorded session history logs while preserving saved cases and keys.</p>
@@ -199,8 +227,13 @@ export function renderSettings(container) {
         </div>
         <div class="card" style="background:var(--bg-input);">
           <strong>Clear Graph &amp; Map Pins</strong>
-          <p class="card-desc">Resets all Entity Link Graph nodes/edges and plotted Leaflet GeoMap pins.</p>
+          <p class="card-desc">Resets all Maltego Graph nodes/edges and plotted Leaflet GeoMap pins.</p>
           <button id="maintClearVisuals" class="btn btn-danger btn-sm">Clear Graph &amp; Map</button>
+        </div>
+        <div class="card" style="background:var(--bg-input);">
+          <strong>Wipe Bulk Gov IndexedDB</strong>
+          <p class="card-desc">Deletes all imported MCA, ICIJ, and OpenSanctions bulk datasets from IndexedDB.</p>
+          <button id="maintClearGovDb" class="btn btn-danger btn-sm">Wipe Gov Vault</button>
         </div>
         <div class="card" style="background:var(--bg-input);">
           <strong>Clear Service Worker Cache</strong>
@@ -269,7 +302,7 @@ export function renderSettings(container) {
     renderSettings(container);
   });
 
-  // Save All Optional Keys & Local Endpoints
+  // Save All Optional Keys & Local Endpoints (v4 + v5 + v6)
   container.querySelector('#saveOptionalKeysBtn').addEventListener('click', async () => {
     const vault = storage.getCustomVault();
     vault.optional = {
@@ -280,6 +313,10 @@ export function renderSettings(container) {
       tombaKey: container.querySelector('#optTombaKey').value.trim(),
       tombaSecret: container.querySelector('#optTombaSecret').value.trim(),
       prospeo: container.querySelector('#optProspeoKey').value.trim(),
+      dataGovInKey: container.querySelector('#optDataGovKey').value.trim(),
+      dataGovInResourceId: container.querySelector('#optDataGovResId').value.trim(),
+      ukCompaniesHouseKey: container.querySelector('#optUkChKey').value.trim(),
+      secUserAgent: container.querySelector('#optSecUserAgent').value.trim(),
       otx: container.querySelector('#optOtxKey').value.trim(),
       opensanctionsKey: container.querySelector('#optOpenSanctionsKey').value.trim(),
       yenteUrl: container.querySelector('#optYenteUrl').value.trim(),
@@ -289,7 +326,7 @@ export function renderSettings(container) {
     };
     storage.saveCustomVault(vault);
     await localBridge.checkPythonBridge().catch(() => {});
-    showToast('All optional keys and endpoints saved locally.', 'success');
+    showToast('All optional keys and government endpoints saved locally.', 'success');
   });
 
   // Export Workspace Backup
@@ -348,7 +385,12 @@ export function renderSettings(container) {
   container.querySelector('#maintClearVisuals').addEventListener('click', () => {
     storage.clearGraph();
     storage.clearGeoPins();
-    showToast('Entity Graph and GeoMap pins cleared.', 'info');
+    showToast('Maltego Graph and GeoMap pins cleared.', 'info');
+  });
+
+  container.querySelector('#maintClearGovDb').addEventListener('click', async () => {
+    await localRegistry.clearAll();
+    showToast('All Local Bulk Government IndexedDB datasets wiped.', 'info');
   });
 
   container.querySelector('#maintClearCache').addEventListener('click', async () => {

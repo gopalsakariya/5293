@@ -1,41 +1,77 @@
 /**
- * Content Script Bridge — Connects The Gopal Intel Suite (localhost or GitHub Pages)
+ * Content Script Bridge v1.1.1 — Connects The Gopal Intel Suite (localhost or GitHub Pages)
  * to the Companion Extension's Zero-CORS background worker.
+ * Includes context-invalidation guards so reloading the extension never throws uncaught errors.
  */
+
+const EXT_VERSION = '1.1.1';
+
+function isExtensionContextValid() {
+  return (
+    typeof chrome !== 'undefined' &&
+    Boolean(chrome.runtime && chrome.runtime.id && typeof chrome.runtime.sendMessage === 'function')
+  );
+}
 
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || typeof event.data !== 'object') return;
   const msg = event.data;
 
   if (msg.type === 'GOPAL_EXT_PING') {
-    window.postMessage({ type: 'GOPAL_EXT_PONG', version: '1.0.0' }, '*');
+    if (isExtensionContextValid()) {
+      window.postMessage({ type: 'GOPAL_EXT_PONG', version: EXT_VERSION }, '*');
+    }
     return;
   }
 
   if (msg.type === 'GOPAL_EXT_REQUEST' && msg.reqId) {
-    chrome.runtime.sendMessage(
-      { action: msg.action, payload: msg.payload },
-      (response) => {
-        if (chrome.runtime.lastError) {
+    if (!isExtensionContextValid()) {
+      window.postMessage(
+        {
+          type: 'GOPAL_EXT_RESPONSE',
+          reqId: msg.reqId,
+          error: 'Extension was reloaded or disconnected. Press Ctrl + R to refresh this tab and try again.'
+        },
+        '*'
+      );
+      return;
+    }
+
+    try {
+      chrome.runtime.sendMessage(
+        { action: msg.action, payload: msg.payload },
+        (response) => {
+          if (chrome.runtime?.lastError) {
+            window.postMessage(
+              { type: 'GOPAL_EXT_RESPONSE', reqId: msg.reqId, error: chrome.runtime.lastError.message },
+              '*'
+            );
+            return;
+          }
           window.postMessage(
-            { type: 'GOPAL_EXT_RESPONSE', reqId: msg.reqId, error: chrome.runtime.lastError.message },
+            {
+              type: 'GOPAL_EXT_RESPONSE',
+              reqId: msg.reqId,
+              payload: response?.payload,
+              error: response?.error
+            },
             '*'
           );
-          return;
         }
-        window.postMessage(
-          {
-            type: 'GOPAL_EXT_RESPONSE',
-            reqId: msg.reqId,
-            payload: response?.payload,
-            error: response?.error
-          },
-          '*'
-        );
-      }
-    );
+      );
+    } catch (err) {
+      window.postMessage(
+        {
+          type: 'GOPAL_EXT_RESPONSE',
+          reqId: msg.reqId,
+          error: `Extension bridge error (${err.message}). Refresh this tab (Ctrl + R) and retry.`
+        },
+        '*'
+      );
+    }
   }
 });
 
-// Announce readiness immediately on page load
-window.postMessage({ type: 'GOPAL_EXT_PONG', version: '1.0.0' }, '*');
+if (isExtensionContextValid()) {
+  window.postMessage({ type: 'GOPAL_EXT_PONG', version: EXT_VERSION }, '*');
+}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gopal-intel-suite-v5.0.0';
+const CACHE_NAME = 'gopal-intel-suite-v6.0.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,8 @@ const SHELL_ASSETS = [
   './js/config/countries.js',
   './js/core/crypto.js',
   './js/core/localBridge.js',
+  './js/core/localRegistry.js',
+  './js/core/transformEngine.js',
   './js/core/webCrawler.js',
   './js/core/peopleEngine.js',
   './js/core/apiManager.js',
@@ -26,6 +28,7 @@ const SHELL_ASSETS = [
   './js/modules/securityAudit.js',
   './js/modules/dorkStudio.js',
   './js/modules/corpPeople.js',
+  './js/modules/govRegistry.js',
   './js/modules/indiaIntel.js',
   './js/modules/phoneIntel.js',
   './js/modules/cryptoIntel.js',

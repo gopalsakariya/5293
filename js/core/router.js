@@ -6,6 +6,7 @@ import { renderBreachIntel } from '../modules/breachIntel.js';
 import { renderSecurityAudit } from '../modules/securityAudit.js';
 import { renderDorkStudio } from '../modules/dorkStudio.js';
 import { renderCorpPeople } from '../modules/corpPeople.js';
+import { renderGovRegistry } from '../modules/govRegistry.js';
 import { renderIndiaIntel } from '../modules/indiaIntel.js';
 import { renderPhoneIntel } from '../modules/phoneIntel.js';
 import { renderCryptoIntel } from '../modules/cryptoIntel.js';
@@ -82,6 +83,13 @@ export const ROUTES = [
     render: renderCorpPeople
   },
   {
+    id: 'gov-registry',
+    title: 'Gov Registries & Bulk Vault',
+    icon: 'fa-scale-balanced',
+    keywords: 'government gleif ownership tree parent subsidiary sec edgar cik filings uk companies house psc officers data.gov.in mca21 zaubacorp tofler icij offshore leaks openownership indexeddb bulk csv vault',
+    render: renderGovRegistry
+  },
+  {
     id: 'india-intel',
     title: 'India Corporate & ID Intel',
     icon: 'fa-landmark',
@@ -118,9 +126,9 @@ export const ROUTES = [
   },
   {
     id: 'intel-graph',
-    title: 'Link Graph & GEOINT Map',
+    title: 'Maltego Graph & GEOINT Map',
     icon: 'fa-diagram-project',
-    keywords: 'maltego graph cytoscape nodes entities map leaflet gps locations overpass landmarks nominatim suncalc shadow chronolocation',
+    keywords: 'maltego transforms machines graph cytoscape nodes entities map leaflet satellite osm photon nominatim gps locations overpass landmarks suncalc shadow chronolocation',
     render: renderIntelGraph
   },
   {
@@ -134,7 +142,7 @@ export const ROUTES = [
     id: 'settings',
     title: 'Vault & Settings',
     icon: 'fa-sliders',
-    keywords: 'api keys vault backup restore encrypt aes password serper jina tomba prospeo proxy bridge otx yente opensanctions config',
+    keywords: 'api keys vault backup restore encrypt aes password serper jina tomba prospeo proxy bridge otx yente opensanctions sec edgar uk companies house data.gov.in config',
     render: renderSettings
   }
 ];

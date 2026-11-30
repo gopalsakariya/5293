@@ -4,14 +4,18 @@ import { cryptoUtils } from './crypto.js';
 import { localBridge } from './localBridge.js';
 
 /**
- * Enterprise Multi-Key Failover & Free OSINT API Engine v5.0
- * - Preserves 100% of v1–v4 APIs (Contact Scraper, 33-Key Email Verifier, Hunter Domain Search/Finder,
- *   Catch-All Detector, MX Mail Provider, GLEIF, Wayback Availability & CDX, Optional Serper/Tomba/Prospeo,
- *   Google DoH, SPF/DMARC/DKIM Auditor, Shodan InternetDB, RIPEstat, XposedOrNot, HIBP Passwords,
- *   Gravatar, GitHub, RDAP WHOIS, crt.sh, GeoIP)
- * - Adds v5.0 Free-Forever APIs (Hudson Rock Cavalier Infostealers, 10-List DNSBL DoH Blacklist Scanner,
- *   Abuse.ch URLhaus, Optional AlienVault OTX, Razorpay IFSC, Mempool.space BTC, OpenStreetMap Overpass
- *   & Nominatim, Wikidata/Wikipedia, OpenSanctions / Local Yente)
+ * Enterprise Multi-Key Failover & Free OSINT API Engine v6.0
+ * - Preserves 100% of v1–v5 APIs (Contact Scraper, 33-Key Email Verifier, Hunter Domain Search/Finder,
+ *   Catch-All Detector, MX Mail Provider, GLEIF Level-1, Wayback Availability & CDX, Optional Serper/Tomba/Prospeo,
+ *   Hudson Rock Cavalier, 10-List DNSBL DoH, Abuse.ch URLhaus, AlienVault OTX, Razorpay IFSC, Mempool.space BTC,
+ *   OSM Overpass & Nominatim, Wikidata, OpenSanctions/Yente, Google DoH, SPF/DMARC/DKIM Auditor, Shodan InternetDB,
+ *   RIPEstat, XposedOrNot, HIBP Passwords, Gravatar, GitHub, RDAP WHOIS, crt.sh, GeoIP)
+ * - Adds v6.0 APIs:
+ *   * Dual Komoot Photon + Nominatim Geocoding (zero-key, CORS-safe)
+ *   * GLEIF Level-2 Corporate Ownership Tree (direct-parent, ultimate-parent, direct-children)
+ *   * US SEC EDGAR Company Tickers & Live Submissions Filing History
+ *   * UK Companies House Live API (Company Search, Officers, PSC Beneficial Owners)
+ *   * OGD Platform India (data.gov.in) Live MCA Resource API
  */
 class ApiManager {
   constructor() {
@@ -21,6 +25,7 @@ class ApiManager {
       hunterEmail: new Set(),
       rapidEmail: new Set()
     };
+    this._secTickersCache = null;
   }
 
   getKeysForPool(poolName) {
@@ -70,6 +75,77 @@ class ApiManager {
       const active = total - failed;
       return { name, total, active, failed };
     });
+  }
+
+  /* =========================================================
+     INTERNAL HYBRID JSON HELPER (Direct -> Extension -> Bridge -> Static Proxy)
+     ========================================================= */
+  async _fetchJsonWithFallback(url, headers = {}) {
+    // 1. Try Extension first if custom Auth/User-Agent headers are required (SEC / Companies House)
+    const hasCustomHeaders = Object.keys(headers).length > 0;
+
+    if (hasCustomHeaders && localBridge.bridgeOnline && typeof localBridge.bridgeProxyJson === 'function') {
+      try {
+        return await localBridge.bridgeProxyJson(url, headers);
+      } catch {
+        // Fall through
+      }
+    }
+
+    if (hasCustomHeaders && localBridge.extensionDetected) {
+      try {
+        const ext = await localBridge.extFetch(url, { headers });
+        if (ext?.ok && ext.text) return JSON.parse(ext.text);
+      } catch {
+        // Fall through
+      }
+    }
+
+    // 2. Direct browser fetch
+    try {
+      const res = await fetch(url, hasCustomHeaders ? { headers } : undefined);
+      if (res.ok) return await res.json();
+      throw new Error(`HTTP ${res.status}`);
+    } catch (directErr) {
+      // 3. Extension fallback
+      if (localBridge.extensionDetected) {
+        try {
+          const ext = await localBridge.extFetch(url, { headers });
+          if (ext?.ok && ext.text) return JSON.parse(ext.text);
+        } catch {
+          // continue
+        }
+      }
+
+      // 4. Local Python Bridge fallback
+      if (localBridge.bridgeOnline) {
+        try {
+          if (typeof localBridge.bridgeProxyJson === 'function') {
+            return await localBridge.bridgeProxyJson(url, headers);
+          }
+          const bRes = await localBridge.bridgeCrawl(url, false);
+          if (bRes?.content) return JSON.parse(bRes.content);
+        } catch {
+          // continue
+        }
+      }
+
+      // 5. Custom Cloudflare Worker Proxy (if configured)
+      const customProxy = this.getOptionalKey('customProxy');
+      if (customProxy) {
+        const sep = customProxy.includes('?') ? '&' : '?';
+        const cpRes = await fetch(`${customProxy}${sep}url=${encodeURIComponent(url)}`);
+        if (cpRes.ok) return await cpRes.json();
+      }
+
+      // 6. Static public CORS fallback (only works when no auth header is required)
+      if (!hasCustomHeaders) {
+        const proxyRes = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`);
+        if (proxyRes.ok) return await proxyRes.json();
+      }
+
+      throw directErr;
+    }
   }
 
   /* =========================================================
@@ -340,7 +416,7 @@ class ApiManager {
   }
 
   /* =========================================================
-     4. v4.0 PROSPECTOR: CATCH-ALL, MAIL PROVIDER, GLEIF, WAYBACK CDX
+     4. v4.0 + v6.0 CORPORATE: CATCH-ALL, MAIL PROVIDER, GLEIF L1+L2, WAYBACK CDX
      ========================================================= */
   async checkCatchAllDomain(domain) {
     const clean = domain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
@@ -384,33 +460,232 @@ class ApiManager {
     return { domain: clean, provider, mxRecords: mxRes.answers };
   }
 
+  _parseGleifItem(item) {
+    if (!item) return null;
+    const e = item.attributes?.entity || {};
+    const hq = e.headquartersAddress || {};
+    const legalAddr = e.legalAddress || {};
+    const formatAddr = (a) =>
+      [...(a.addressLines || []), a.city, a.region, a.postalCode, a.country].filter(Boolean).join(', ');
+
+    return {
+      lei: item.id,
+      legalName: e.legalName?.name || 'N/A',
+      status: e.status || 'UNKNOWN',
+      jurisdiction: e.jurisdiction || 'N/A',
+      category: e.category || 'GENERAL',
+      registeredAs: e.registeredAs || '',
+      hqAddress: formatAddr(hq) || formatAddr(legalAddr) || 'N/A',
+      legalAddress: formatAddr(legalAddr) || 'N/A',
+      registrationStatus: item.attributes?.registration?.status || 'N/A',
+      initialRegistrationDate: item.attributes?.registration?.initialRegistrationDate || '',
+      gleifUrl: `https://search.gleif.org/#/record/${item.id}`
+    };
+  }
+
   async fetchGLEIFEntity(companyQuery) {
     const q = companyQuery.trim();
     if (!q) return [];
-    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(q)}&page[size]=6`;
+    const isLei = /^[A-Z0-9]{20}$/i.test(q);
+    const url = isLei
+      ? `https://api.gleif.org/api/v1/lei-records/${encodeURIComponent(q.toUpperCase())}`
+      : `https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(q)}&page[size]=10`;
     const res = await fetch(url, { headers: { Accept: 'application/vnd.api+json' } });
     if (!res.ok) throw new Error(`GLEIF API error (HTTP ${res.status})`);
     const json = await res.json();
+    const list = Array.isArray(json.data) ? json.data : json.data ? [json.data] : [];
+    return list.map((item) => this._parseGleifItem(item)).filter(Boolean);
+  }
 
-    return (json.data || []).map((item) => {
-      const e = item.attributes?.entity || {};
-      const hq = e.headquartersAddress || {};
-      const legalAddr = e.legalAddress || {};
-      const formatAddr = (a) =>
-        [...(a.addressLines || []), a.city, a.region, a.postalCode, a.country].filter(Boolean).join(', ');
+  /**
+   * v6.0: GLEIF Level-2 Corporate Ownership Tree ("Who Owns Whom")
+   * Fetches Direct Parent, Ultimate Parent, and Direct Subsidiaries/Children for an LEI.
+   */
+  async fetchGLEIFOwnershipTree(lei) {
+    const id = lei.trim().toUpperCase();
+    const hdrs = { Accept: 'application/vnd.api+json' };
+    const safeGet = async (path) => {
+      try {
+        const res = await fetch(`https://api.gleif.org/api/v1/lei-records/${encodeURIComponent(id)}${path}`, { headers: hdrs });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      }
+    };
 
+    const [selfJson, directParentJson, ultimateParentJson, childrenJson] = await Promise.all([
+      safeGet(''),
+      safeGet('/direct-parent'),
+      safeGet('/ultimate-parent'),
+      safeGet('/direct-children?page[size]=25')
+    ]);
+
+    return {
+      entity: this._parseGleifItem(selfJson?.data),
+      directParent: this._parseGleifItem(directParentJson?.data),
+      ultimateParent: this._parseGleifItem(ultimateParentJson?.data),
+      directChildren: (childrenJson?.data || []).map((c) => this._parseGleifItem(c)).filter(Boolean)
+    };
+  }
+
+  /* =========================================================
+     v6.0 GOVERNMENT API: US SEC EDGAR (TICKERS + LIVE SUBMISSIONS)
+     ========================================================= */
+  async searchSECEdgar(query) {
+    const q = query.trim().toUpperCase();
+    if (!q) throw new Error('Enter a company name, stock ticker, or 10-digit CIK.');
+    const secUa = this.getOptionalKey('secUserAgent') || 'TheGopalIntelSuite/6.0 (contact@thegopal.local)';
+    const headers = { 'User-Agent': secUa, Accept: 'application/json' };
+
+    if (!this._secTickersCache) {
+      const raw = await this._fetchJsonWithFallback('https://www.sec.gov/files/company_tickers.json', headers);
+      this._secTickersCache = Object.values(raw || {});
+    }
+
+    const matches = this._secTickersCache
+      .filter((c) => {
+        const cikStr = String(c.cik_str || '').padStart(10, '0');
+        return (
+          String(c.ticker || '').toUpperCase() === q ||
+          cikStr === q.padStart(10, '0') ||
+          String(c.title || '').toUpperCase().includes(q)
+        );
+      })
+      .slice(0, 15)
+      .map((c) => ({
+        cik: String(c.cik_str).padStart(10, '0'),
+        ticker: c.ticker,
+        title: c.title,
+        edgarUrl: `https://www.sec.gov/edgar/browse/?CIK=${String(c.cik_str).padStart(10, '0')}`
+      }));
+
+    return matches;
+  }
+
+  async fetchSECSubmissions(cik) {
+    const padded = String(cik).replace(/\D/g, '').padStart(10, '0');
+    const secUa = this.getOptionalKey('secUserAgent') || 'TheGopalIntelSuite/6.0 (contact@thegopal.local)';
+    const data = await this._fetchJsonWithFallback(
+      `https://data.sec.gov/submissions/CIK${padded}.json`,
+      { 'User-Agent': secUa, Accept: 'application/json' }
+    );
+
+    const recent = data.filings?.recent || {};
+    const forms = recent.form || [];
+    const dates = recent.filingDate || [];
+    const accNums = recent.accessionNumber || [];
+    const primDocs = recent.primaryDocument || [];
+
+    const filings = forms.slice(0, 20).map((form, i) => {
+      const accClean = String(accNums[i] || '').replace(/-/g, '');
+      const cikInt = String(parseInt(padded, 10));
       return {
-        lei: item.id,
-        legalName: e.legalName?.name || 'N/A',
-        status: e.status || 'UNKNOWN',
-        jurisdiction: e.jurisdiction || 'N/A',
-        category: e.category || 'GENERAL',
-        hqAddress: formatAddr(hq) || formatAddr(legalAddr) || 'N/A',
-        registrationStatus: item.attributes?.registration?.status || 'N/A',
-        initialRegistrationDate: item.attributes?.registration?.initialRegistrationDate || '',
-        gleifUrl: `https://search.gleif.org/#/record/${item.id}`
+        form,
+        filingDate: dates[i] || '',
+        accessionNumber: accNums[i] || '',
+        documentUrl:
+          accClean && primDocs[i]
+            ? `https://www.sec.gov/Archives/edgar/data/${cikInt}/${accClean}/${primDocs[i]}`
+            : `https://www.sec.gov/edgar/browse/?CIK=${padded}`
       };
     });
+
+    const biz = data.addresses?.business || {};
+    const address = [biz.street1, biz.street2, biz.city, biz.stateOrCountry, biz.zipCode].filter(Boolean).join(', ');
+
+    return {
+      cik: padded,
+      name: data.name || 'N/A',
+      sic: data.sic || '',
+      sicDescription: data.sicDescription || '',
+      ein: data.ein || '',
+      stateOfIncorporation: data.stateOfIncorporation || '',
+      tickers: data.tickers || [],
+      exchanges: data.exchanges || [],
+      website: data.website || '',
+      phone: data.phone || '',
+      address,
+      formerNames: (data.formerNames || []).map((f) => f.name),
+      filings
+    };
+  }
+
+  /* =========================================================
+     v6.0 GOVERNMENT API: UK COMPANIES HOUSE (COMPANIES, OFFICERS & PSCs)
+     ========================================================= */
+  async searchUKCompaniesHouse(query) {
+    const apiKey = this.getOptionalKey('ukCompaniesHouseKey');
+    if (!apiKey) {
+      throw new Error('Add a free UK Companies House API key in Vault & Settings (plus Chrome Extension or Local Bridge for CORS).');
+    }
+    const authHeader = { Authorization: `Basic ${btoa(apiKey + ':')}` };
+    const url = `https://api.company-information.service.gov.uk/search/companies?q=${encodeURIComponent(query.trim())}&items_per_page=15`;
+    const data = await this._fetchJsonWithFallback(url, authHeader);
+    return (data.items || []).map((it) => ({
+      companyNumber: it.company_number,
+      title: it.title,
+      status: it.company_status,
+      type: it.company_type,
+      created: it.date_of_creation || '',
+      address: it.address_snippet || '',
+      url: `https://find-and-update.company-information.service.gov.uk/company/${it.company_number}`
+    }));
+  }
+
+  async fetchUKCompanyDetails(companyNumber) {
+    const apiKey = this.getOptionalKey('ukCompaniesHouseKey');
+    if (!apiKey) throw new Error('UK Companies House API key not configured in Vault & Settings.');
+    const authHeader = { Authorization: `Basic ${btoa(apiKey + ':')}` };
+    const num = encodeURIComponent(companyNumber.trim());
+
+    const [profile, officersRes, pscRes] = await Promise.all([
+      this._fetchJsonWithFallback(`https://api.company-information.service.gov.uk/company/${num}`, authHeader).catch(() => null),
+      this._fetchJsonWithFallback(`https://api.company-information.service.gov.uk/company/${num}/officers?items_per_page=30`, authHeader).catch(() => ({ items: [] })),
+      this._fetchJsonWithFallback(`https://api.company-information.service.gov.uk/company/${num}/persons-with-significant-control?items_per_page=20`, authHeader).catch(() => ({ items: [] }))
+    ]);
+
+    return {
+      profile,
+      officers: (officersRes?.items || []).map((o) => ({
+        name: o.name,
+        role: o.officer_role,
+        appointedOn: o.appointed_on || '',
+        resignedOn: o.resigned_on || '',
+        nationality: o.nationality || '',
+        occupation: o.occupation || ''
+      })),
+      pscs: (pscRes?.items || []).map((p) => ({
+        name: p.name,
+        kind: p.kind,
+        nationality: p.nationality || '',
+        naturesOfControl: (p.natures_of_control || []).join(', '),
+        notifiedOn: p.notified_on || ''
+      }))
+    };
+  }
+
+  /* =========================================================
+     v6.0 GOVERNMENT API: OGD INDIA (data.gov.in) MCA RESOURCE API
+     ========================================================= */
+  async searchDataGovIndia(query, customResourceId = '') {
+    const apiKey = this.getOptionalKey('dataGovInKey');
+    const resourceId = customResourceId.trim() || this.getOptionalKey('dataGovInResourceId') || '4dbe5667-7b6b-41d7-82af-211562424d9a';
+    if (!apiKey) {
+      throw new Error('Add your free data.gov.in API key in Vault & Settings, or import any downloaded RoC CSV into the Local Bulk Vault tab.');
+    }
+    const q = query.trim();
+    const isCin = /^[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$/i.test(q);
+    const filterParam = isCin
+      ? `filters[CIN]=${encodeURIComponent(q.toUpperCase())}`
+      : `filters[CompanyName]=${encodeURIComponent(q)}`;
+    const url = `https://api.data.gov.in/resource/${encodeURIComponent(resourceId)}?api-key=${encodeURIComponent(apiKey)}&format=json&limit=25&${filterParam}`;
+    const data = await this._fetchJsonWithFallback(url);
+    return {
+      total: data.total || 0,
+      title: data.title || 'OGD India MCA Dataset',
+      records: data.records || []
+    };
   }
 
   async fetchWaybackContactPages(domain) {
@@ -525,22 +800,6 @@ class ApiManager {
   /* =========================================================
      6. v5.0 FREE API: HUDSON ROCK CAVALIER INFOSTEALER INTEL
      ========================================================= */
-  async _fetchJsonWithFallback(url) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return await res.json();
-      throw new Error(`HTTP ${res.status}`);
-    } catch (directErr) {
-      if (localBridge.extensionDetected) {
-        const ext = await localBridge.extFetch(url);
-        if (ext?.ok && ext.text) return JSON.parse(ext.text);
-      }
-      const proxyRes = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`);
-      if (!proxyRes.ok) throw directErr;
-      return await proxyRes.json();
-    }
-  }
-
   async checkHudsonRockEmail(email) {
     const clean = email.trim().toLowerCase();
     const url = `https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email=${encodeURIComponent(clean)}`;
@@ -599,7 +858,6 @@ class ApiManager {
           const r = await this.fetchDNSRecord(`${reversed}.${rbl.zone}`, 'A');
           if (r.status === 0 && r.answers.length > 0) {
             const codes = r.answers.map((a) => a.data);
-            // Spamhaus returns 127.255.255.254/255 when queried via public DNS resolvers
             const isResolverBlocked = codes.every((c) => c.startsWith('127.255.255.'));
             return {
               ...rbl,
@@ -699,25 +957,68 @@ class ApiManager {
   }
 
   /* =========================================================
-     11. v5.0 FREE API: OPENSTREETMAP OVERPASS & NOMINATIM GEOINT
+     11. v6.0 DUAL GEOCODER (PHOTON + NOMINATIM) & OSM OVERPASS
      ========================================================= */
   async geocodeNominatim(query) {
     const q = query.trim();
     if (!q) throw new Error('Enter a location name or address.');
+
+    // Priority 1: Komoot Photon (OpenStreetMap, fast, CORS-friendly, no key)
+    try {
+      const pRes = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`);
+      if (pRes.ok) {
+        const pData = await pRes.json();
+        const feats = pData.features || [];
+        if (feats.length) {
+          return feats.map((f) => {
+            const p = f.properties || {};
+            const nameParts = [p.name, p.street, p.city || p.locality, p.state, p.country].filter(Boolean);
+            return {
+              lat: String(f.geometry.coordinates[1]),
+              lon: String(f.geometry.coordinates[0]),
+              display_name: nameParts.join(', ') || q
+            };
+          });
+        }
+      }
+    } catch {
+      // Fall back to Nominatim
+    }
+
+    // Priority 2: OSM Nominatim fallback
     const res = await fetch(
       `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`,
       { headers: { Accept: 'application/json' } }
     );
-    if (!res.ok) throw new Error(`Nominatim search failed (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(`Geocoder search failed (HTTP ${res.status})`);
     return res.json();
   }
 
   async reverseGeocodeNominatim(lat, lon) {
+    // Priority 1: Komoot Photon Reverse
+    try {
+      const pRes = await fetch(`https://photon.komoot.io/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+      if (pRes.ok) {
+        const pData = await pRes.json();
+        const f = pData.features?.[0];
+        if (f?.properties) {
+          const p = f.properties;
+          const display = [p.name, p.housenumber, p.street, p.district, p.city, p.state, p.postcode, p.country]
+            .filter(Boolean)
+            .join(', ');
+          if (display) return { display_name: display, properties: p, source: 'Photon' };
+        }
+      }
+    } catch {
+      // Fall back to Nominatim
+    }
+
+    // Priority 2: Nominatim Reverse
     const res = await fetch(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`,
       { headers: { Accept: 'application/json' } }
     );
-    if (!res.ok) throw new Error(`Nominatim reverse geocode failed (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(`Reverse geocode failed (HTTP ${res.status})`);
     return res.json();
   }
 
@@ -773,7 +1074,6 @@ class ApiManager {
     const yenteUrl = this.getOptionalKey('yenteUrl');
     const osApiKey = this.getOptionalKey('opensanctionsKey');
 
-    // 1. Local self-hosted OpenSanctions Yente server (100% free, unlimited)
     if (yenteUrl) {
       const base = yenteUrl.replace(/\/+$/, '');
       const res = await fetch(`${base}/search/default?q=${encodeURIComponent(q)}&limit=15`);
@@ -783,7 +1083,6 @@ class ApiManager {
       }
     }
 
-    // 2. Hosted OpenSanctions API (if optional API key configured in Settings)
     if (osApiKey) {
       const res = await fetch(`https://api.opensanctions.org/search/default?q=${encodeURIComponent(q)}&limit=15`, {
         headers: { Authorization: `ApiKey ${osApiKey}` }
@@ -794,7 +1093,6 @@ class ApiManager {
       }
     }
 
-    // 3. Free zero-key fallback: return curated sanctions & PEP search pivots
     return {
       source: 'Public Portal Pivots',
       results: [],

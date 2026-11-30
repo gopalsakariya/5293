@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-The Gopal Intel Suite — Local Python Companion Bridge (v5.0)
+The Gopal Intel Suite — Local Python Companion Bridge (v6.0)
 Runs on http://127.0.0.1:8787 for zero-CORS local crawling, Playwright JS rendering,
-direct SMTP verification, and executing installed CLI OSINT tools from the web UI.
+direct SMTP verification, custom-header JSON proxying (SEC EDGAR / UK Companies House),
+and executing installed CLI OSINT tools from the web UI.
 
 Usage (Git Bash / UCRT64):
     python companion/bridge.py
@@ -31,13 +32,20 @@ USER_AGENT = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
+ALLOWED_JSON_PROXY_HOSTS = (
+    "www.sec.gov",
+    "data.sec.gov",
+    "api.company-information.service.gov.uk",
+    "api.gleif.org",
+    "api.data.gov.in",
+)
+
 
 def has_module(mod_name: str) -> bool:
     return importlib.util.find_spec(mod_name) is not None
 
 
 def detect_installed_tools():
-    """Detect installed CLI binaries and Python OSINT packages."""
     tools = []
     checks = {
         "maigret": lambda: shutil.which("maigret") or has_module("maigret"),
@@ -96,6 +104,24 @@ def fetch_url_standard(url: str, timeout: int = 15):
         return {"status": e.code, "finalUrl": url, "content": body, "engine": "python-urllib"}
 
 
+def fetch_json_with_headers(url: str, extra_headers: dict | None = None, timeout: int = 15):
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in ALLOWED_JSON_PROXY_HOSTS:
+        raise ValueError(f"Host '{host}' is not on the JSON proxy allowlist.")
+
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if isinstance(extra_headers, dict):
+        for k, v in extra_headers.items():
+            if isinstance(k, str) and isinstance(v, str) and "\r" not in v and "\n" not in v:
+                hdrs[k] = v
+
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw)
+
+
 def fetch_url_playwright(url: str, timeout_ms: int = 25000):
     from playwright.sync_api import sync_playwright  # type: ignore
 
@@ -124,7 +150,6 @@ def resolve_mx_host(domain: str):
         records = sorted([(r.preference, str(r.exchange).rstrip(".")) for r in answers], key=lambda x: x[0])
         return records[0][1] if records else None
 
-    # Fallback to Google DoH (no external Python package required)
     doh_url = f"https://dns.google/resolve?name={urllib.parse.quote(domain)}&type=MX"
     req = urllib.request.Request(doh_url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=8) as resp:
@@ -190,7 +215,6 @@ def smtp_verify_email(email: str):
 
 
 def build_tool_command(tool: str, target: str, extra: str = ""):
-    """Strictly allowlisted CLI OSINT commands (shell=False, no command injection)."""
     target = target.strip()
     if not target or any(ch in target for ch in [";", "&", "|", "`", "$", "\n", "\r"]):
         raise ValueError("Invalid characters in target.")
@@ -269,7 +293,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "status": "ok",
-                    "version": "5.0.0",
+                    "version": "6.0.0",
                     "python": sys.version.split()[0],
                     "tools": detect_installed_tools(),
                 },
@@ -300,43 +324,56 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path != "/run-tool":
-            return self._send_json(404, {"error": "Endpoint not found"})
-
         try:
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length).decode("utf-8")
             data = json.loads(raw_body or "{}")
-            tool = str(data.get("tool", "")).strip()
-            target = str(data.get("target", "")).strip()
-            extra = str(data.get("extra", "")).strip()
-
-            cmd = build_tool_command(tool, target, extra)
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                shell=False,
-            )
-            return self._send_json(
-                200,
-                {
-                    "ok": proc.returncode == 0,
-                    "tool": tool,
-                    "target": target,
-                    "command": " ".join(cmd),
-                    "returncode": proc.returncode,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                },
-            )
-        except subprocess.TimeoutExpired:
-            return self._send_json(504, {"error": "Tool execution timed out after 120 seconds."})
-        except FileNotFoundError as e:
-            return self._send_json(404, {"error": str(e)})
         except Exception as e:
-            return self._send_json(400, {"error": str(e)})
+            return self._send_json(400, {"error": f"Invalid JSON body: {e}"})
+
+        if parsed.path == "/proxy-json":
+            try:
+                url = str(data.get("url", "")).strip()
+                hdrs = data.get("headers") if isinstance(data.get("headers"), dict) else {}
+                payload_json = fetch_json_with_headers(url, hdrs)
+                return self._send_json(200, {"ok": True, "data": payload_json})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+
+        if parsed.path == "/run-tool":
+            try:
+                tool = str(data.get("tool", "")).strip()
+                target = str(data.get("target", "")).strip()
+                extra = str(data.get("extra", "")).strip()
+
+                cmd = build_tool_command(tool, target, extra)
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    shell=False,
+                )
+                return self._send_json(
+                    200,
+                    {
+                        "ok": proc.returncode == 0,
+                        "tool": tool,
+                        "target": target,
+                        "command": " ".join(cmd),
+                        "returncode": proc.returncode,
+                        "stdout": proc.stdout,
+                        "stderr": proc.stderr,
+                    },
+                )
+            except subprocess.TimeoutExpired:
+                return self._send_json(504, {"error": "Tool execution timed out after 120 seconds."})
+            except FileNotFoundError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+
+        self._send_json(404, {"error": "Endpoint not found"})
 
     def log_message(self, fmt, *args):
         print(f"[Bridge] {self.address_string()} - {fmt % args}")
@@ -344,7 +381,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("=" * 60)
-    print(f"The Gopal Intel Suite — Local Companion Bridge v5.0")
+    print("The Gopal Intel Suite — Local Companion Bridge v6.0")
     print(f"Listening on: http://{HOST}:{PORT}")
     print(f"Detected tools: {', '.join(detect_installed_tools()) or 'Standard Library Only'}")
     print("Press Ctrl+C to stop.")
