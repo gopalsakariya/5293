@@ -1,0 +1,56 @@
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html, body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #090b10 !important;
+    color: #f1f5f9 !important;
+  }
+
+  .sidebar,
+  .topbar,
+  .cmd-backdrop,
+  .sidebar-overlay,
+  .no-print,
+  button,
+  .btn,
+  .tabs {
+    display: none !important;
+  }
+
+  .app-shell,
+  .main-wrapper,
+  .workspace-content {
+    display: block !important;
+    height: auto !important;
+    width: 100% !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .card, .kpi-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 14px !important;
+    border: 1px solid #334155 !important;
+    background: #121620 !important;
+  }
+
+  .print-header {
+    display: flex !important;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 14px;
+    margin-bottom: 18px;
+    border-bottom: 2px solid #3b82f6;
+  }
+}
+
+.print-header {
+  display: none;
+}

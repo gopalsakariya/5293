@@ -1,0 +1,16 @@
+# Optional packages for The Gopal Intel Suite Local Python Bridge
+# Install only what you need: pip install -r companion/requirements.txt
+
+# --- Recommended Core Enhancements ---
+requests>=2.31.0
+dnspython>=2.6.1
+beautifulsoup4>=4.12.3
+
+# --- Headless Browser JS Crawling (after install, run: playwright install chromium) ---
+playwright>=1.48.0
+
+# --- Advanced Open-Source OSINT CLI Suites ---
+holehe>=1.61
+maigret>=0.5.0
+sherlock-project>=0.15.0
+# theHarvester can be installed via: pip install git+https://github.com/laramies/theHarvester.git

@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""
+The Gopal Intel Suite — Local Python Companion Bridge (v5.0)
+Runs on http://127.0.0.1:8787 for zero-CORS local crawling, Playwright JS rendering,
+direct SMTP verification, and executing installed CLI OSINT tools from the web UI.
+
+Usage (Git Bash / UCRT64):
+    python companion/bridge.py
+"""
+
+import importlib.util
+import json
+import os
+import re
+import shutil
+import smtplib
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("GOPAL_BRIDGE_PORT", "8787"))
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def has_module(mod_name: str) -> bool:
+    return importlib.util.find_spec(mod_name) is not None
+
+
+def detect_installed_tools():
+    """Detect installed CLI binaries and Python OSINT packages."""
+    tools = []
+    checks = {
+        "maigret": lambda: shutil.which("maigret") or has_module("maigret"),
+        "sherlock": lambda: shutil.which("sherlock") or has_module("sherlock_project") or has_module("sherlock"),
+        "holehe": lambda: shutil.which("holehe") or has_module("holehe"),
+        "theHarvester": lambda: shutil.which("theHarvester") or has_module("theHarvester"),
+        "subfinder": lambda: shutil.which("subfinder"),
+        "httpx": lambda: shutil.which("httpx"),
+        "exiftool": lambda: shutil.which("exiftool"),
+        "playwright": lambda: has_module("playwright"),
+        "dnspython": lambda: has_module("dns"),
+        "requests": lambda: has_module("requests"),
+    }
+    for name, fn in checks.items():
+        try:
+            if fn():
+                tools.append(name)
+        except Exception:
+            pass
+    return tools
+
+
+def fetch_url_standard(url: str, timeout: int = 15):
+    if has_module("requests"):
+        import requests  # type: ignore
+
+        resp = requests.get(
+            url,
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.9"},
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        return {
+            "status": resp.status_code,
+            "finalUrl": resp.url,
+            "content": resp.text,
+            "engine": "python-requests",
+        }
+
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.9"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return {
+                "status": resp.getcode(),
+                "finalUrl": resp.geturl(),
+                "content": raw.decode(charset, errors="replace"),
+                "engine": "python-urllib",
+            }
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        return {"status": e.code, "finalUrl": url, "content": body, "engine": "python-urllib"}
+
+
+def fetch_url_playwright(url: str, timeout_ms: int = 25000):
+    from playwright.sync_api import sync_playwright  # type: ignore
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(user_agent=USER_AGENT)
+        page = context.new_page()
+        resp = page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+        html = page.content()
+        final_url = page.url
+        status = resp.status if resp else 200
+        browser.close()
+        return {
+            "status": status,
+            "finalUrl": final_url,
+            "content": html,
+            "engine": "playwright-chromium",
+        }
+
+
+def resolve_mx_host(domain: str):
+    if has_module("dns"):
+        import dns.resolver  # type: ignore
+
+        answers = dns.resolver.resolve(domain, "MX")
+        records = sorted([(r.preference, str(r.exchange).rstrip(".")) for r in answers], key=lambda x: x[0])
+        return records[0][1] if records else None
+
+    # Fallback to Google DoH (no external Python package required)
+    doh_url = f"https://dns.google/resolve?name={urllib.parse.quote(domain)}&type=MX"
+    req = urllib.request.Request(doh_url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        answers = data.get("Answer") or []
+        mx_list = []
+        for ans in answers:
+            parts = str(ans.get("data", "")).split()
+            if len(parts) == 2:
+                mx_list.append((int(parts[0]), parts[1].rstrip(".")))
+        mx_list.sort(key=lambda x: x[0])
+        return mx_list[0][1] if mx_list else None
+
+
+def smtp_verify_email(email: str):
+    email = email.strip()
+    if "@" not in email:
+        raise ValueError("Invalid email address.")
+    domain = email.split("@", 1)[1].lower()
+    mx_host = resolve_mx_host(domain)
+    if not mx_host:
+        return {
+            "email": email,
+            "domain": domain,
+            "mxHost": None,
+            "smtpCode": 0,
+            "status": "INVALID",
+            "detail": "No MX mail exchanger records found for domain.",
+        }
+
+    try:
+        server = smtplib.SMTP(mx_host, 25, timeout=10)
+        server.ehlo_or_helo_if_needed()
+        server.mail("verify@gopal-intel.local")
+        code, msg = server.rcpt(email)
+        server.quit()
+        decoded_msg = msg.decode("utf-8", errors="replace") if isinstance(msg, bytes) else str(msg)
+
+        if code in (250, 251):
+            status = "VALID"
+        elif code in (550, 551, 553):
+            status = "INVALID"
+        else:
+            status = "RISKY"
+
+        return {
+            "email": email,
+            "domain": domain,
+            "mxHost": mx_host,
+            "smtpCode": code,
+            "status": status,
+            "detail": decoded_msg,
+        }
+    except (socket.timeout, ConnectionRefusedError, OSError) as e:
+        return {
+            "email": email,
+            "domain": domain,
+            "mxHost": mx_host,
+            "smtpCode": -1,
+            "status": "BLOCKED",
+            "detail": f"Port 25 blocked by ISP/firewall or server timeout ({e}). MX host is valid.",
+        }
+
+
+def build_tool_command(tool: str, target: str, extra: str = ""):
+    """Strictly allowlisted CLI OSINT commands (shell=False, no command injection)."""
+    target = target.strip()
+    if not target or any(ch in target for ch in [";", "&", "|", "`", "$", "\n", "\r"]):
+        raise ValueError("Invalid characters in target.")
+
+    py = sys.executable
+
+    if tool == "holehe":
+        cmd = [shutil.which("holehe")] if shutil.which("holehe") else [py, "-m", "holehe"]
+        return cmd + ["--only-used", "--no-color", target]
+
+    if tool == "maigret":
+        cmd = [shutil.which("maigret")] if shutil.which("maigret") else [py, "-m", "maigret"]
+        top_n = extra.strip() if extra.strip().isdigit() else "100"
+        return cmd + [target, "--top-sites", top_n, "--no-color", "--timeout", "10"]
+
+    if tool == "sherlock":
+        if shutil.which("sherlock"):
+            cmd = [shutil.which("sherlock")]
+        elif has_module("sherlock_project"):
+            cmd = [py, "-m", "sherlock_project"]
+        else:
+            cmd = [py, "-m", "sherlock"]
+        return cmd + [target, "--print-found", "--no-color", "--timeout", "10"]
+
+    if tool == "theHarvester":
+        cmd = [shutil.which("theHarvester")] if shutil.which("theHarvester") else [py, "-m", "theHarvester"]
+        source = re.sub(r"[^a-zA-Z0-9,_]", "", extra) or "crtsh,duckduckgo,hackertarget,rapiddns"
+        return cmd + ["-d", target, "-b", source, "-l", "150"]
+
+    if tool == "subfinder":
+        bin_path = shutil.which("subfinder")
+        if not bin_path:
+            raise FileNotFoundError("subfinder binary not found in PATH.")
+        return [bin_path, "-d", target, "-silent"]
+
+    if tool == "httpx":
+        bin_path = shutil.which("httpx")
+        if not bin_path:
+            raise FileNotFoundError("httpx binary not found in PATH.")
+        return [bin_path, "-u", target, "-title", "-tech-detect", "-status-code", "-no-color", "-silent"]
+
+    if tool == "exiftool":
+        bin_path = shutil.which("exiftool")
+        if not bin_path:
+            raise FileNotFoundError("exiftool binary not found in PATH.")
+        return [bin_path, target]
+
+    raise ValueError(f"Unsupported tool: {tool}")
+
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    def _send_json(self, code: int, payload: dict):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if parsed.path == "/health":
+            return self._send_json(
+                200,
+                {
+                    "status": "ok",
+                    "version": "5.0.0",
+                    "python": sys.version.split()[0],
+                    "tools": detect_installed_tools(),
+                },
+            )
+
+        if parsed.path == "/crawl":
+            target_url = (qs.get("url") or [""])[0].strip()
+            render_js = (qs.get("render") or ["0"])[0] == "1"
+            if not target_url.startswith(("http://", "https://")):
+                return self._send_json(400, {"error": "URL must start with http:// or https://"})
+            try:
+                if render_js and has_module("playwright"):
+                    result = fetch_url_playwright(target_url)
+                else:
+                    result = fetch_url_standard(target_url)
+                return self._send_json(200, result)
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if parsed.path == "/smtp-check":
+            email = (qs.get("email") or [""])[0].strip()
+            try:
+                return self._send_json(200, smtp_verify_email(email))
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+
+        self._send_json(404, {"error": "Endpoint not found"})
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/run-tool":
+            return self._send_json(404, {"error": "Endpoint not found"})
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length).decode("utf-8")
+            data = json.loads(raw_body or "{}")
+            tool = str(data.get("tool", "")).strip()
+            target = str(data.get("target", "")).strip()
+            extra = str(data.get("extra", "")).strip()
+
+            cmd = build_tool_command(tool, target, extra)
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                shell=False,
+            )
+            return self._send_json(
+                200,
+                {
+                    "ok": proc.returncode == 0,
+                    "tool": tool,
+                    "target": target,
+                    "command": " ".join(cmd),
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout,
+                    "stderr": proc.stderr,
+                },
+            )
+        except subprocess.TimeoutExpired:
+            return self._send_json(504, {"error": "Tool execution timed out after 120 seconds."})
+        except FileNotFoundError as e:
+            return self._send_json(404, {"error": str(e)})
+        except Exception as e:
+            return self._send_json(400, {"error": str(e)})
+
+    def log_message(self, fmt, *args):
+        print(f"[Bridge] {self.address_string()} - {fmt % args}")
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print(f"The Gopal Intel Suite — Local Companion Bridge v5.0")
+    print(f"Listening on: http://{HOST}:{PORT}")
+    print(f"Detected tools: {', '.join(detect_installed_tools()) or 'Standard Library Only'}")
+    print("Press Ctrl+C to stop.")
+    print("=" * 60)
+    server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nBridge stopped cleanly.")

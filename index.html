@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#090b10">
+  <title>The Gopal Intel Suite v5.0 | Enterprise OSINT</title>
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="shortcut icon" type="image/png" href="https://raw.githubusercontent.com/gopalsakariya/cvd/main/resources/android-chrome-512x512.png">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <!-- Icons & Map CSS -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+
+  <!-- App Stylesheets -->
+  <link rel="stylesheet" href="./css/theme.css">
+  <link rel="stylesheet" href="./css/layout.css">
+  <link rel="stylesheet" href="./css/print.css">
+
+  <!-- Enterprise Static CDN Libraries (v1–v5) -->
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/libphonenumber-js@1/bundle/libphonenumber-js.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/suncalc@1.9.0/suncalc.min.js"></script>
+
+  <!-- Google Analytics -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-SHP17RG2GZ"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag() { dataLayer.push(arguments); }
+    gtag('js', new Date());
+    gtag('config', 'G-SHP17RG2GZ');
+  </script>
+</head>
+<body>
+
+  <div class="app-shell">
+    <!-- Mobile Sidebar Overlay -->
+    <div id="sidebarOverlay" class="sidebar-overlay"></div>
+
+    <!-- Left Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <img
+          src="https://raw.githubusercontent.com/gopalsakariya/cvd/main/resources/android-chrome-512x512.png"
+          alt="Logo"
+          class="brand-logo"
+        >
+        <div class="brand-info">
+          <span class="brand-title">The Gopal</span>
+          <span class="brand-subtitle">Intel Suite v5.0</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav">
+        <div class="nav-section-label">Command</div>
+        <button class="nav-item active" data-route="dashboard">
+          <i class="fa-solid fa-gauge-high"></i>
+          <span>Command Dashboard</span>
+        </button>
+        <button class="nav-item" data-route="prospector">
+          <i class="fa-solid fa-user-tie"></i>
+          <span>Company &amp; People Prospector</span>
+        </button>
+
+        <div class="nav-section-label">Recon &amp; Verification</div>
+        <button class="nav-item" data-route="domain-intel">
+          <i class="fa-solid fa-globe"></i>
+          <span>Domain Intelligence</span>
+        </button>
+        <button class="nav-item" data-route="email-suite">
+          <i class="fa-solid fa-envelope-circle-check"></i>
+          <span>Email Verification</span>
+        </button>
+        <button class="nav-item" data-route="breach-intel">
+          <i class="fa-solid fa-user-shield"></i>
+          <span>Breach &amp; Infostealers</span>
+        </button>
+        <button class="nav-item" data-route="security-audit">
+          <i class="fa-solid fa-shield-halved"></i>
+          <span>Attack Surface Audit</span>
+        </button>
+        <button class="nav-item" data-route="network-archive">
+          <i class="fa-solid fa-network-wired"></i>
+          <span>Network, DNSBL &amp; Archive</span>
+        </button>
+
+        <div class="nav-section-label">OSINT, Financial &amp; Forensics</div>
+        <button class="nav-item" data-route="dork-studio">
+          <i class="fa-solid fa-magnifying-glass-chart"></i>
+          <span>Google Dork Studio</span>
+        </button>
+        <button class="nav-item" data-route="corp-people">
+          <i class="fa-solid fa-building-user"></i>
+          <span>Corporate &amp; WhatsMyName</span>
+        </button>
+        <button class="nav-item" data-route="india-intel">
+          <i class="fa-solid fa-landmark"></i>
+          <span>India Corporate &amp; ID Intel</span>
+        </button>
+        <button class="nav-item" data-route="phone-intel">
+          <i class="fa-solid fa-phone-volume"></i>
+          <span>Phone &amp; Telecom</span>
+        </button>
+        <button class="nav-item" data-route="crypto-intel">
+          <i class="fa-brands fa-bitcoin"></i>
+          <span>Crypto &amp; Sanctions Intel</span>
+        </button>
+        <button class="nav-item" data-route="forensics-lab">
+          <i class="fa-solid fa-microscope"></i>
+          <span>Forensics, OCR &amp; ELA Lab</span>
+        </button>
+
+        <div class="nav-section-label">Local Engine &amp; Workspace</div>
+        <button class="nav-item" data-route="local-tools">
+          <i class="fa-solid fa-terminal"></i>
+          <span>Local CLI &amp; Pyodide Hub</span>
+        </button>
+        <button class="nav-item" data-route="intel-graph">
+          <i class="fa-solid fa-diagram-project"></i>
+          <span>Link Graph &amp; GEOINT Map</span>
+        </button>
+        <button class="nav-item" data-route="casebook">
+          <i class="fa-solid fa-folder-open"></i>
+          <span>Casebook &amp; Reports</span>
+        </button>
+        <button class="nav-item" data-route="settings">
+          <i class="fa-solid fa-sliders"></i>
+          <span>Vault &amp; Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill">
+          <span><span class="status-dot"></span>API Vault</span>
+          <strong id="sidebarKeyCount" class="mono">50/50</strong>
+        </div>
+        <button id="resetPoolsBtn" class="btn btn-secondary btn-sm" style="width: 100%;">
+          <i class="fa-solid fa-rotate"></i> Reset Key Pools
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Area -->
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobileMenuBtn" class="mobile-menu-btn" aria-label="Toggle Menu">
+            <i class="fa-solid fa-bars"></i>
+          </button>
+          <h1 id="pageTitle" class="page-heading">Command Dashboard</h1>
+        </div>
+
+        <div class="topbar-right">
+          <button id="cmdPaletteTrigger" class="cmd-trigger">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <span>Quick Jump...</span>
+            <span class="kbd">Ctrl + K</span>
+          </button>
+          <button id="quickPrintBtn" class="btn btn-secondary btn-sm" title="Print Current View">
+            <i class="fa-solid fa-print"></i>
+          </button>
+        </div>
+      </header>
+
+      <!-- Print-Only Branded Header -->
+      <div class="print-header">
+        <div>
+          <h2 style="margin:0;">The Gopal Intel Suite v5.0 — Intelligence Report</h2>
+          <p style="margin:2px 0 0; color:#94a3b8; font-size:12px;">Internal Confidential Document</p>
+        </div>
+        <div id="printTimestamp" style="font-size:12px; color:#94a3b8;"></div>
+      </div>
+
+      <!-- Dynamic Module Container -->
+      <main id="workspace" class="workspace-content fade-in"></main>
+    </div>
+  </div>
+
+  <!-- Ctrl+K Command Palette -->
+  <div id="cmdBackdrop" class="cmd-backdrop">
+    <div class="cmd-modal">
+      <div class="cmd-input-wrap">
+        <i class="fa-solid fa-terminal" style="color: var(--accent-primary);"></i>
+        <input type="text" id="cmdSearchInput" placeholder="Jump to any module or tool..." autocomplete="off">
+        <span class="kbd">ESC</span>
+      </div>
+      <div id="cmdList" class="cmd-list"></div>
+    </div>
+  </div>
+
+  <!-- App Bootstrap (ES6 Module) -->
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
