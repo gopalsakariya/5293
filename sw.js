@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gopal-intel-suite-v6.0.1';
+const CACHE_NAME = 'gopal-intel-suite-v8.0.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,8 @@ const SHELL_ASSETS = [
   './js/core/localBridge.js',
   './js/core/localRegistry.js',
   './js/core/transformEngine.js',
+  './js/core/jobEngine.js',
+  './js/core/directoryEngine.js',
   './js/core/webCrawler.js',
   './js/core/peopleEngine.js',
   './js/core/apiManager.js',
@@ -22,6 +24,8 @@ const SHELL_ASSETS = [
   './js/core/router.js',
   './js/modules/dashboard.js',
   './js/modules/prospector.js',
+  './js/modules/jobHunter.js',
+  './js/modules/companyDirectory.js',
   './js/modules/domainIntel.js',
   './js/modules/emailSuite.js',
   './js/modules/breachIntel.js',
@@ -37,7 +41,8 @@ const SHELL_ASSETS = [
   './js/modules/localTools.js',
   './js/modules/intelGraph.js',
   './js/modules/casebook.js',
-  './js/modules/settings.js'
+  './js/modules/settings.js',
+  './data/directories/index.json'
 ];
 
 self.addEventListener('install', (event) => {
@@ -56,7 +61,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network-First with Offline Cache Fallback (prevents stale cached JS after updates)
+// Network-First with Offline Cache Fallback
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);

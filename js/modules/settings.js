@@ -112,7 +112,69 @@ export function renderSettings(container) {
         </div>
       </div>
 
-      <!-- NEW v6.0: Optional Government Registry API Keys -->
+      <!-- NEW v8.0: Optional Company Directory & Firmographic Enrichment Keys -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><i class="fa-solid fa-city" style="color:var(--accent-cyan);"></i> Optional Company Directory &amp; Enrichment Keys (v8.0)</div>
+          <span class="badge badge-success">Free Forever Tiers • GitHub Pages Safe</span>
+        </div>
+        <p class="card-desc">OSM Overpass, GLEIF, Wikidata SPARQL, Direct Crawl, and Hunter work immediately with zero extra keys. Add these optional free keys to unlock 3,000/day Geoapify Places searches and automated Revenue/Headcount enrichment.</p>
+        <div class="grid-3" style="margin-bottom:0;">
+          <div class="form-group">
+            <label class="form-label">Geoapify Places API Key (3,000 credits/day)</label>
+            <input type="password" id="optGeoapifyKey" class="input" value="${escapeHtml(optionalKeys.geoapifyKey || '')}" placeholder="Free key from myprojects.geoapify.com">
+          </div>
+          <div class="form-group">
+            <label class="form-label">AbstractAPI Company Enrichment v2 Key</label>
+            <input type="password" id="optAbstractCompanyKey" class="input" value="${escapeHtml(optionalKeys.abstractCompanyKey || '')}" placeholder="100 free domain enrichments (Turnover/Size)">
+          </div>
+          <div class="form-group">
+            <label class="form-label">People Data Labs (PDL) API Key</label>
+            <input type="password" id="optPdlApiKey" class="input" value="${escapeHtml(optionalKeys.pdlApiKey || '')}" placeholder="100 free company enrichments/month">
+          </div>
+        </div>
+      </div>
+
+      <!-- Optional Job Hunter Aggregator Keys (v7.0) -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><i class="fa-solid fa-briefcase" style="color:var(--accent-amber);"></i> Optional Job Hunter Aggregator Keys (v7.0)</div>
+          <span class="badge badge-warning">Free Tiers • India &amp; Global</span>
+        </div>
+        <p class="card-desc">Zero-key boards (Remotive, Jobicy, Arbeitnow, The Muse, RemoteOK, Greenhouse, Lever, Ashby) work immediately. Add free keys below to also pull live listings from Adzuna India, Jooble, Reed UK, and USAJOBS.</p>
+        <div class="grid-3" style="margin-bottom:0;">
+          <div class="form-group">
+            <label class="form-label">Adzuna App ID (India &amp; Global)</label>
+            <input type="text" id="optAdzunaAppId" class="input mono" value="${escapeHtml(optionalKeys.adzunaAppId || '')}" placeholder="Free App ID from developer.adzuna.com">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Adzuna App Key</label>
+            <input type="password" id="optAdzunaAppKey" class="input" value="${escapeHtml(optionalKeys.adzunaAppKey || '')}" placeholder="Adzuna App Key">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Jooble API Key</label>
+            <input type="password" id="optJoobleKey" class="input" value="${escapeHtml(optionalKeys.joobleApiKey || '')}" placeholder="Free key from jooble.org/api/about">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Jooble Domain (Default: jooble.org)</label>
+            <input type="text" id="optJoobleDomain" class="input mono" value="${escapeHtml(optionalKeys.joobleDomain || '')}" placeholder="in.jooble.org or jooble.org">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Reed.co.uk API Key (UK Jobs)</label>
+            <input type="password" id="optReedKey" class="input" value="${escapeHtml(optionalKeys.reedApiKey || '')}" placeholder="Optional Reed UK key">
+          </div>
+          <div class="form-group">
+            <label class="form-label">USAJOBS API Key (US Federal)</label>
+            <input type="password" id="optUsaJobsKey" class="input" value="${escapeHtml(optionalKeys.usajobsApiKey || '')}" placeholder="Optional USAJOBS key">
+          </div>
+          <div class="form-group">
+            <label class="form-label">USAJOBS Registered Email (User-Agent)</label>
+            <input type="text" id="optUsaJobsEmail" class="input mono" value="${escapeHtml(optionalKeys.usajobsEmail || '')}" placeholder="Required with USAJOBS key">
+          </div>
+        </div>
+      </div>
+
+      <!-- Optional Government Registry API Keys (v6.0) -->
       <div class="card">
         <div class="card-header">
           <div class="card-title"><i class="fa-solid fa-scale-balanced" style="color:var(--accent-emerald);"></i> Optional Government Corporate Registry Keys (v6.0)</div>
@@ -232,8 +294,8 @@ export function renderSettings(container) {
         </div>
         <div class="card" style="background:var(--bg-input);">
           <strong>Wipe Bulk Gov IndexedDB</strong>
-          <p class="card-desc">Deletes all imported MCA, ICIJ, and OpenSanctions bulk datasets from IndexedDB.</p>
-          <button id="maintClearGovDb" class="btn btn-danger btn-sm">Wipe Gov Vault</button>
+          <p class="card-desc">Deletes all imported MCA, ICIJ, PDL, Overture, and OpenSanctions bulk datasets from IndexedDB.</p>
+          <button id="maintClearGovDb" class="btn btn-danger btn-sm">Wipe Bulk Vault</button>
         </div>
         <div class="card" style="background:var(--bg-input);">
           <strong>Clear Service Worker Cache</strong>
@@ -302,7 +364,7 @@ export function renderSettings(container) {
     renderSettings(container);
   });
 
-  // Save All Optional Keys & Local Endpoints (v4 + v5 + v6)
+  // Save All Optional Keys & Local Endpoints (v4 + v5 + v6 + v7 + v8)
   container.querySelector('#saveOptionalKeysBtn').addEventListener('click', async () => {
     const vault = storage.getCustomVault();
     vault.optional = {
@@ -313,6 +375,16 @@ export function renderSettings(container) {
       tombaKey: container.querySelector('#optTombaKey').value.trim(),
       tombaSecret: container.querySelector('#optTombaSecret').value.trim(),
       prospeo: container.querySelector('#optProspeoKey').value.trim(),
+      geoapifyKey: container.querySelector('#optGeoapifyKey').value.trim(),
+      abstractCompanyKey: container.querySelector('#optAbstractCompanyKey').value.trim(),
+      pdlApiKey: container.querySelector('#optPdlApiKey').value.trim(),
+      adzunaAppId: container.querySelector('#optAdzunaAppId').value.trim(),
+      adzunaAppKey: container.querySelector('#optAdzunaAppKey').value.trim(),
+      joobleApiKey: container.querySelector('#optJoobleKey').value.trim(),
+      joobleDomain: container.querySelector('#optJoobleDomain').value.trim(),
+      reedApiKey: container.querySelector('#optReedKey').value.trim(),
+      usajobsApiKey: container.querySelector('#optUsaJobsKey').value.trim(),
+      usajobsEmail: container.querySelector('#optUsaJobsEmail').value.trim(),
       dataGovInKey: container.querySelector('#optDataGovKey').value.trim(),
       dataGovInResourceId: container.querySelector('#optDataGovResId').value.trim(),
       ukCompaniesHouseKey: container.querySelector('#optUkChKey').value.trim(),
@@ -326,7 +398,7 @@ export function renderSettings(container) {
     };
     storage.saveCustomVault(vault);
     await localBridge.checkPythonBridge().catch(() => {});
-    showToast('All optional keys and government endpoints saved locally.', 'success');
+    showToast('All optional keys and endpoints saved locally.', 'success');
   });
 
   // Export Workspace Backup
@@ -390,7 +462,7 @@ export function renderSettings(container) {
 
   container.querySelector('#maintClearGovDb').addEventListener('click', async () => {
     await localRegistry.clearAll();
-    showToast('All Local Bulk Government IndexedDB datasets wiped.', 'info');
+    showToast('All Local Bulk IndexedDB datasets wiped.', 'info');
   });
 
   container.querySelector('#maintClearCache').addEventListener('click', async () => {

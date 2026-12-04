@@ -1,18 +1,23 @@
 {
-  "name": "The Gopal Intel Suite — Enterprise OSINT",
-  "short_name": "Intel Suite",
-  "description": "Internal Enterprise Open-Source Intelligence & Verification Platform",
-  "start_url": "./index.html",
-  "display": "standalone",
-  "background_color": "#090b10",
-  "theme_color": "#090b10",
-  "orientation": "any",
-  "icons": [
+  "manifest_version": 3,
+  "name": "The Gopal Intel Suite — Zero-CORS Companion",
+  "version": "1.3.0",
+  "description": "Enables zero-CORS crawling, live username probing, 1-click LinkedIn People & MCA21 extraction, Job/Recruiter Post scraping, and Business Directory extraction (Google Maps, Justdial, IndiaMART, TradeIndia, Tofler, AmbitionBox, LinkedIn Companies).",
+  "permissions": ["tabs", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
     {
-      "src": "https://raw.githubusercontent.com/gopalsakariya/cvd/main/resources/android-chrome-512x512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*.github.io/*",
+        "https://*.thegopal.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start"
     }
   ]
 }

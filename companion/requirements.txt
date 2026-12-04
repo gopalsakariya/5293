@@ -1,10 +1,15 @@
-# Optional packages for The Gopal Intel Suite Local Python Bridge
+# Optional packages for The Gopal Intel Suite Local Python Bridge (v7.0)
 # Install only what you need: pip install -r companion/requirements.txt
 
 # --- Recommended Core Enhancements ---
 requests>=2.31.0
 dnspython>=2.6.1
 beautifulsoup4>=4.12.3
+
+# --- Multi-Board Job Scraper (LinkedIn, Indeed, Naukri, Glassdoor, Google Jobs, Bayt) ---
+# Recommended latest install directly from GitHub:
+#   pip install "git+https://github.com/speedyapply/JobSpy.git"
+python-jobspy>=1.1.75
 
 # --- Headless Browser JS Crawling (after install, run: playwright install chromium) ---
 playwright>=1.48.0

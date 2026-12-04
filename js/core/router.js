@@ -1,5 +1,7 @@
 import { renderDashboard } from '../modules/dashboard.js';
 import { renderProspector } from '../modules/prospector.js';
+import { renderJobHunter } from '../modules/jobHunter.js';
+import { renderCompanyDirectory } from '../modules/companyDirectory.js';
 import { renderDomainIntel } from '../modules/domainIntel.js';
 import { renderEmailSuite } from '../modules/emailSuite.js';
 import { renderBreachIntel } from '../modules/breachIntel.js';
@@ -32,6 +34,20 @@ export const ROUTES = [
     icon: 'fa-user-tie',
     keywords: 'company employees linkedin waterfall direct crawl scraper hunter domain search gleif pdf brochure pattern catchall bookmarklet crm',
     render: renderProspector
+  },
+  {
+    id: 'job-hunter',
+    title: 'Job Hunter & Outreach',
+    icon: 'fa-briefcase',
+    keywords: 'jobs career hiring linkedin sniper f_tpr f_ea under 10 applicants naukri indeed jobspy remotive jobicy arbeitnow greenhouse lever ashby ats workday darwinbox resume matcher cold email recruiter crm outreach',
+    render: renderJobHunter
+  },
+  {
+    id: 'company-directory',
+    title: 'Business & Company Finder',
+    icon: 'fa-city',
+    keywords: 'company directory business finder local area sector india sme factory shops overpass geoapify gleif wikidata overture foursquare pdl mca roc turnover revenue directors justdial indiamart tradeindia google maps tofler ambitionbox leads crm',
+    render: renderCompanyDirectory
   },
   {
     id: 'domain-intel',
@@ -142,7 +158,7 @@ export const ROUTES = [
     id: 'settings',
     title: 'Vault & Settings',
     icon: 'fa-sliders',
-    keywords: 'api keys vault backup restore encrypt aes password serper jina tomba prospeo proxy bridge otx yente opensanctions sec edgar uk companies house data.gov.in config',
+    keywords: 'api keys vault backup restore encrypt aes password serper jina tomba prospeo proxy bridge otx yente opensanctions sec edgar uk companies house data.gov.in adzuna jooble reed usajobs geoapify abstract company pdl config',
     render: renderSettings
   }
 ];

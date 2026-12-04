@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-The Gopal Intel Suite — Local Python Companion Bridge (v6.0)
-Runs on http://127.0.0.1:8787 for zero-CORS local crawling, Playwright JS rendering,
-direct SMTP verification, custom-header JSON proxying (SEC EDGAR / UK Companies House),
-and executing installed CLI OSINT tools from the web UI.
+The Gopal Intel Suite — Local Python Companion Bridge (v7.0)
+Runs on http://127.0.0.1:8787 for:
+  - Zero-CORS local crawling & Playwright JS rendering (/crawl)
+  - Direct MX + SMTP RCPT verification (/smtp-check)
+  - Custom-header JSON proxying for Gov & Job APIs (/proxy-json)
+  - Installed CLI OSINT runner: Holehe, Maigret, Sherlock, theHarvester, Subfinder, httpx, ExifTool (/run-tool)
+  - Multi-Board JobSpy Scraper: LinkedIn, Indeed, Naukri, Glassdoor, Google Jobs, Bayt, SEEK (/scrape-jobs)
 
 Usage (Git Bash / UCRT64):
     python companion/bridge.py
@@ -11,6 +14,7 @@ Usage (Git Bash / UCRT64):
 
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -21,6 +25,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
@@ -33,11 +38,28 @@ USER_AGENT = (
 )
 
 ALLOWED_JSON_PROXY_HOSTS = (
+    # Government & Corporate Registries (v6.0)
     "www.sec.gov",
     "data.sec.gov",
     "api.company-information.service.gov.uk",
     "api.gleif.org",
     "api.data.gov.in",
+    # Public & Optional Job / ATS APIs (v7.0)
+    "remotive.com",
+    "jobicy.com",
+    "www.arbeitnow.com",
+    "www.arbeitnow.co.uk",
+    "www.themuse.com",
+    "remoteok.com",
+    "himalayas.app",
+    "boards-api.greenhouse.io",
+    "api.lever.co",
+    "api.ashbyhq.com",
+    "api.adzuna.com",
+    "jooble.org",
+    "in.jooble.org",
+    "www.reed.co.uk",
+    "data.usajobs.gov",
 )
 
 
@@ -48,6 +70,7 @@ def has_module(mod_name: str) -> bool:
 def detect_installed_tools():
     tools = []
     checks = {
+        "jobspy": lambda: has_module("jobspy"),
         "maigret": lambda: shutil.which("maigret") or has_module("maigret"),
         "sherlock": lambda: shutil.which("sherlock") or has_module("sherlock_project") or has_module("sherlock"),
         "holehe": lambda: shutil.which("holehe") or has_module("holehe"),
@@ -104,7 +127,13 @@ def fetch_url_standard(url: str, timeout: int = 15):
         return {"status": e.code, "finalUrl": url, "content": body, "engine": "python-urllib"}
 
 
-def fetch_json_with_headers(url: str, extra_headers: dict | None = None, timeout: int = 15):
+def fetch_json_with_headers(
+    url: str,
+    extra_headers: dict | None = None,
+    method: str = "GET",
+    body_payload: str | None = None,
+    timeout: int = 18,
+):
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or host not in ALLOWED_JSON_PROXY_HOSTS:
@@ -116,7 +145,8 @@ def fetch_json_with_headers(url: str, extra_headers: dict | None = None, timeout
             if isinstance(k, str) and isinstance(v, str) and "\r" not in v and "\n" not in v:
                 hdrs[k] = v
 
-    req = urllib.request.Request(url, headers=hdrs)
+    data_bytes = body_payload.encode("utf-8") if isinstance(body_payload, str) else None
+    req = urllib.request.Request(url, data=data_bytes, headers=hdrs, method=method.upper())
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw)
@@ -214,6 +244,123 @@ def smtp_verify_email(email: str):
         }
 
 
+def _clean_val(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return ""
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    s = str(v).strip()
+    return "" if s.lower() in ("nan", "nat", "none") else s
+
+
+def scrape_jobs_jobspy(params: dict):
+    """Run open-source JobSpy across multiple job boards with cross-board deduplication."""
+    if not has_module("jobspy"):
+        raise RuntimeError(
+            'JobSpy is not installed. Run: pip install "git+https://github.com/speedyapply/JobSpy.git"'
+        )
+
+    from jobspy import scrape_jobs  # type: ignore
+
+    allowed_sites = {"linkedin", "indeed", "naukri", "glassdoor", "google", "bayt", "zip_recruiter", "bdjobs"}
+    raw_sites = params.get("sites") or ["linkedin", "indeed", "naukri"]
+    sites = [str(s).lower().strip() for s in raw_sites if str(s).lower().strip() in allowed_sites]
+    if not sites:
+        sites = ["linkedin", "indeed", "naukri"]
+
+    search_term = str(params.get("query") or "").strip()
+    if not search_term:
+        raise ValueError("Search term (query) is required.")
+
+    location = str(params.get("location") or "India").strip()
+    country_indeed = str(params.get("country") or "India").strip()
+    results_wanted = min(max(int(params.get("limit") or 20), 5), 60)
+    hours_old = int(params.get("hoursOld") or 72)
+    is_remote = bool(params.get("remoteOnly", False))
+    job_type = str(params.get("jobType") or "").strip().lower() or None
+    fetch_desc = bool(params.get("fetchDescription", False))
+
+    kwargs = {
+        "site_name": sites,
+        "search_term": search_term,
+        "location": location,
+        "results_wanted": results_wanted,
+        "country_indeed": country_indeed,
+        "is_remote": is_remote,
+        "linkedin_fetch_description": fetch_desc,
+    }
+    if hours_old > 0:
+        kwargs["hours_old"] = hours_old
+    if job_type in ("fulltime", "parttime", "internship", "contract"):
+        kwargs["job_type"] = job_type
+    if "google" in sites:
+        kwargs["google_search_term"] = f"{search_term} jobs near {location}"
+
+    df = scrape_jobs(**kwargs)
+    if df is None or df.empty:
+        return {"count": 0, "sites": sites, "jobs": []}
+
+    deduped = {}
+    for _, row in df.iterrows():
+        title = _clean_val(row.get("title")) or "Untitled Role"
+        company = _clean_val(row.get("company")) or "Unknown Company"
+        site_src = _clean_val(row.get("site")).title() or "JobSpy"
+        key = re.sub(r"[^a-z0-9]", "", title.lower()) + "__" + re.sub(r"[^a-z0-9]", "", company.lower())
+
+        min_amt = _clean_val(row.get("min_amount"))
+        max_amt = _clean_val(row.get("max_amount"))
+        curr = _clean_val(row.get("currency")) or "INR"
+        interval = _clean_val(row.get("interval"))
+        salary_str = ""
+        salary_min = 0
+        if min_amt or max_amt:
+            salary_str = f"{curr} {min_amt or '?'} - {max_amt or '?'}{f' ({interval})' if interval else ''}"
+            try:
+                salary_min = int(float(min_amt)) if min_amt else 0
+            except Exception:
+                salary_min = 0
+
+        url = _clean_val(row.get("job_url_direct")) or _clean_val(row.get("job_url"))
+        loc = _clean_val(row.get("location")) or location
+        desc = _clean_val(row.get("description"))[:3000]
+        posted = _clean_val(row.get("date_posted"))
+        remote_flag = str(row.get("is_remote", "")).lower() in ("true", "1", "yes") or ("remote" in loc.lower())
+
+        # Extract any email mentioned inside job description
+        email_match = re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}", desc)
+        recruiter_email = email_match.group(0) if email_match else ""
+
+        if key in deduped:
+            if site_src not in deduped[key]["source"]:
+                deduped[key]["source"] += f" + {site_src}"
+            if not deduped[key]["salary"] and salary_str:
+                deduped[key]["salary"] = salary_str
+            if not deduped[key]["description"] and desc:
+                deduped[key]["description"] = desc
+            continue
+
+        deduped[key] = {
+            "id": f"jobspy_{len(deduped)}_{abs(hash(key)) % 100000}",
+            "title": title,
+            "company": company,
+            "location": loc,
+            "remote": remote_flag,
+            "jobType": _clean_val(row.get("job_type")) or "Full-time",
+            "salary": salary_str,
+            "salaryMin": salary_min,
+            "postedAt": posted or None,
+            "source": f"JobSpy:{site_src}",
+            "url": url,
+            "description": desc,
+            "recruiterEmail": recruiter_email,
+        }
+
+    jobs_list = list(deduped.values())
+    return {"count": len(jobs_list), "sites": sites, "jobs": jobs_list}
+
+
 def build_tool_command(tool: str, target: str, extra: str = ""):
     target = target.strip()
     if not target or any(ch in target for ch in [";", "&", "|", "`", "$", "\n", "\r"]):
@@ -293,7 +440,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "status": "ok",
-                    "version": "6.0.0",
+                    "version": "7.0.0",
                     "python": sys.version.split()[0],
                     "tools": detect_installed_tools(),
                 },
@@ -335,8 +482,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
             try:
                 url = str(data.get("url", "")).strip()
                 hdrs = data.get("headers") if isinstance(data.get("headers"), dict) else {}
-                payload_json = fetch_json_with_headers(url, hdrs)
+                method = str(data.get("method", "GET")).upper()
+                body_str = data.get("body") if isinstance(data.get("body"), str) else None
+                payload_json = fetch_json_with_headers(url, hdrs, method, body_str)
                 return self._send_json(200, {"ok": True, "data": payload_json})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+
+        if parsed.path == "/scrape-jobs":
+            try:
+                result = scrape_jobs_jobspy(data)
+                return self._send_json(200, {"ok": True, **result})
             except Exception as e:
                 return self._send_json(400, {"error": str(e)})
 
@@ -381,7 +537,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("=" * 60)
-    print("The Gopal Intel Suite — Local Companion Bridge v6.0")
+    print("The Gopal Intel Suite — Local Companion Bridge v7.0")
     print(f"Listening on: http://{HOST}:{PORT}")
     print(f"Detected tools: {', '.join(detect_installed_tools()) or 'Standard Library Only'}")
     print("Press Ctrl+C to stop.")

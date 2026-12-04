@@ -1,10 +1,10 @@
 /**
- * Content Script Bridge v1.1.1 — Connects The Gopal Intel Suite (localhost or GitHub Pages)
+ * Content Script Bridge v1.3.0 — Connects The Gopal Intel Suite (localhost or GitHub Pages)
  * to the Companion Extension's Zero-CORS background worker.
- * Includes context-invalidation guards so reloading the extension never throws uncaught errors.
+ * Preserves context-invalidation guards so reloading the extension never throws uncaught errors.
  */
 
-const EXT_VERSION = '1.1.1';
+const EXT_VERSION = '1.3.0';
 
 function isExtensionContextValid() {
   return (
