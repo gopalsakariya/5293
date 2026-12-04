@@ -4,30 +4,28 @@ import { localBridge } from './localBridge.js';
 import { storage } from './storage.js';
 
 /**
- * Global & India Company Directory & Business Finder Engine (v8.0 — 100% Static / GitHub Pages)
+ * Global & India Company Directory & Business Finder Engine (v8.1 — 100% Static / GitHub Pages)
  * Zero npm, zero Node.js, zero mandatory backend.
  *
- * Discovery Sources:
- *  - OpenStreetMap Overpass API (zero-key, CORS-safe — local shops, offices, factories, all sectors)
- *  - Geoapify Places API v2 (optional free key — 3,000 credits/day, 800+ categories)
- *  - GLEIF Global LEI Registry (zero-key, CORS-safe — filter by Country & City across 3.5M+ entities)
- *  - Wikidata SPARQL (zero-key, CORS-safe — companies by Country/Sector with CEO, Founder, Employees & Turnover)
- *
- * Enrichment Sources:
- *  - Direct Website Deep Crawl (webCrawler.js — emails, phones, LinkedIn, team, tech stack)
- *  - Hunter 13-Key Domain Search (apiManager.js — corporate emails & staff)
- *  - SEC EDGAR XBRL Company Facts (audited annual revenue/turnover)
- *  - Optional AbstractAPI Company Enrichment v2 & People Data Labs (PDL) Company API
- *  - Static ./data/directories/ Repo Folder Loader + IndexedDB Bulk Vault
+ * v8.1 Reliability Fixes:
+ *  - OSM Overpass: Bounding-box queries + 3-mirror failover (overpass.private.coffee -> overpass-api.de -> maps.mail.ru)
+ *  - GLEIF API v1: Uses valid filter[entity.legalAddress.country] + filter[fulltext] (fixes HTTP 400)
+ *  - Wikidata: Fast indexed SPARQL (no recursive P279* timeout) + automatic MediaWiki origin=* fallback
  */
 
 const LS_DIR_LEADS = 'gopal_dir_leads_v8';
+
+const OVERPASS_MIRRORS = [
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
+];
 
 export const DIRECTORY_SECTORS = [
   {
     id: 'all',
     label: 'All Sectors (Offices, Factories, Shops & Services)',
-    overpassFilters: ['["office"]', '["industrial"]', '["company"]', '["craft"]', '["shop"]'],
+    overpassFilters: ['["office"]', '["industrial"]', '["company"]', '["craft"]'],
     geoapifyCats: 'commercial,office,service,production',
     wikidataHint: ''
   },
@@ -69,7 +67,7 @@ export const DIRECTORY_SECTORS = [
   {
     id: 'retail',
     label: 'Retail, Wholesale, Traders & Shops',
-    overpassFilters: ['["shop"]', '["commercial"="retail"]', '["amenity"="marketplace"]'],
+    overpassFilters: ['["shop"="supermarket"]', '["shop"="mall"]', '["shop"="department_store"]', '["shop"="electronics"]', '["shop"="wholesale"]'],
     geoapifyCats: 'commercial.supermarket,commercial.shopping_mall,commercial.department_store,commercial.wholesale',
     wikidataHint: 'retail|e-commerce|consumer|wholesale'
   },
@@ -122,6 +120,16 @@ function getOpt(key) {
   return (storage.getCustomVault()?.optional?.[key] || '').trim();
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
 export function extractDomain(urlOrText) {
   const s = String(urlOrText || '').trim();
   if (!s) return '';
@@ -172,7 +180,7 @@ export function normalizeCompany(raw) {
     phones,
     linkedin: String(raw.linkedin || '').trim(),
     directors,
-    regId: String(raw.regId || '').trim(), // CIN / LEI / GSTIN / CIK
+    regId: String(raw.regId || '').trim(),
     lat: Number.isFinite(Number(raw.lat)) ? Number(raw.lat) : null,
     lon: Number.isFinite(Number(raw.lon)) ? Number(raw.lon) : null,
     source: String(raw.source || 'Directory').trim(),
@@ -189,9 +197,9 @@ export function deduplicateCompanies(list, filters = {}) {
   for (const raw of list) {
     const c = normalizeCompany(raw);
     const key =
-      (c.domain && !/facebook\.com|instagram\.com|linkedin\.com|justdial\.com|indiamart\.com/i.test(c.domain)
+      c.domain && !/facebook\.com|instagram\.com|linkedin\.com|justdial\.com|indiamart\.com|wikidata\.org|wikipedia\.org/i.test(c.domain)
         ? `dom:${c.domain}`
-        : `name:${c.name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32)}_${c.city.toLowerCase().slice(0, 12)}`);
+        : `name:${c.name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32)}_${c.city.toLowerCase().slice(0, 12)}`;
 
     if (map.has(key)) {
       const ex = map.get(key);
@@ -250,26 +258,54 @@ export async function resolveAreaCoordinates(areaText, countryName = '') {
 }
 
 /* =========================================================
-   2. OPENSTREETMAP OVERPASS BUSINESS DIRECTORY (ZERO KEY, CORS-SAFE)
+   2. OPENSTREETMAP OVERPASS BUSINESS DIRECTORY (3-MIRROR FAILOVER + FAST BBOX)
    ========================================================= */
+function computeBbox(lat, lon, radiusMeters) {
+  const dLat = radiusMeters / 111320;
+  const dLon = radiusMeters / (111320 * Math.max(Math.cos((lat * Math.PI) / 180), 0.1));
+  return `${(lat - dLat).toFixed(5)},${(lon - dLon).toFixed(5)},${(lat + dLat).toFixed(5)},${(lon + dLon).toFixed(5)}`;
+}
+
 export async function searchOverpassBusinesses({ lat, lon, radiusMeters = 5000, sectorId = 'all', cityHint = '', countryCode = 'IN', limit = 120 }) {
   const sector = DIRECTORY_SECTORS.find((s) => s.id === sectorId) || DIRECTORY_SECTORS[0];
-  const r = Math.min(Math.max(Number(radiusMeters) || 5000, 300), 25000);
-  const filters = sector.overpassFilters;
+  const r = Math.min(Math.max(Number(radiusMeters) || 5000, 500), 15000);
+  const bbox = computeBbox(lat, lon, r);
 
-  const clauses = filters
-    .map((f) => `node${f}["name"](around:${r},${lat},${lon});way${f}["name"](around:${r},${lat},${lon});`)
-    .join('');
+  // Bounding box + nwr is significantly faster than multi-clause around() on busy public mirrors
+  const clauses = sector.overpassFilters.map((f) => `nwr${f}["name"](${bbox});`).join('');
+  const ql = `[out:json][timeout:18][maxsize:67108864];(${clauses});out center ${Math.min(limit, 150)};`;
 
-  const ql = `[out:json][timeout:25];(${clauses});out center ${Math.min(limit, 200)};`;
+  let data = null;
+  let lastError = 'All Overpass mirrors busy';
 
-  const res = await fetch('https://overpass-api.de/api/interpreter', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `data=${encodeURIComponent(ql)}`
-  });
-  if (!res.ok) throw new Error(`OSM Overpass API busy or error (HTTP ${res.status})`);
-  const data = await res.json();
+  for (const endpoint of OVERPASS_MIRRORS) {
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: `data=${encodeURIComponent(ql)}`
+        },
+        16000
+      );
+      if (!res.ok) {
+        lastError = `${new URL(endpoint).hostname} HTTP ${res.status}`;
+        continue;
+      }
+      const json = await res.json();
+      if (json && Array.isArray(json.elements)) {
+        data = json;
+        break;
+      }
+    } catch (err) {
+      lastError = `${new URL(endpoint).hostname} (${err.name === 'AbortError' ? 'timeout' : err.message})`;
+    }
+  }
+
+  if (!data) {
+    throw new Error(`Overpass mirrors unavailable (${lastError}). Try smaller radius (2–5 km) or retry.`);
+  }
 
   return (data.elements || [])
     .map((el) => {
@@ -330,7 +366,7 @@ export async function searchGeoapifyBusinesses({ lat, lon, radiusMeters = 5000, 
   });
   if (nameFilter.trim()) params.set('name', nameFilter.trim());
 
-  const res = await fetch(`https://api.geoapify.com/v2/places?${params.toString()}`);
+  const res = await fetchWithTimeout(`https://api.geoapify.com/v2/places?${params.toString()}`, {}, 14000);
   if (!res.ok) throw new Error(`Geoapify Places API error (HTTP ${res.status})`);
   const data = await res.json();
 
@@ -358,20 +394,25 @@ export async function searchGeoapifyBusinesses({ lat, lon, radiusMeters = 5000, 
 }
 
 /* =========================================================
-   4. GLEIF GLOBAL LEGAL ENTITY DIRECTORY BY COUNTRY & CITY (ZERO KEY)
+   4. GLEIF GLOBAL LEGAL ENTITY DIRECTORY (FIXED: VALID API v1 FILTERS)
    ========================================================= */
 export async function searchGleifByLocation({ countryCode = 'IN', city = '', nameQuery = '', limit = 50 }) {
   const params = new URLSearchParams({ 'page[size]': String(Math.min(limit, 100)) });
   if (countryCode) params.set('filter[entity.legalAddress.country]', countryCode.toUpperCase());
-  if (city.trim()) params.set('filter[entity.legalAddress.city]', city.trim());
-  if (nameQuery.trim()) params.set('filter[entity.legalName]', nameQuery.trim());
+
+  // GLEIF API v1 does not support filter[entity.legalAddress.city]; use filter[fulltext]
+  const fulltextTerms = [city.trim(), nameQuery.trim()].filter(Boolean).join(' ');
+  if (fulltextTerms) {
+    params.set('filter[fulltext]', fulltextTerms);
+  }
 
   const url = `https://api.gleif.org/api/v1/lei-records?${params.toString()}`;
-  const res = await fetch(url, { headers: { Accept: 'application/vnd.api+json' } });
+  const res = await fetchWithTimeout(url, { headers: { Accept: 'application/vnd.api+json' } }, 14000);
   if (!res.ok) throw new Error(`GLEIF Location API error (HTTP ${res.status})`);
   const json = await res.json();
 
-  return (json.data || []).map((item) => {
+  const cityLower = city.trim().toLowerCase();
+  const parsed = (json.data || []).map((item) => {
     const e = item.attributes?.entity || {};
     const addr = e.headquartersAddress || e.legalAddress || {};
     const fmtAddr = [...(addr.addressLines || []), addr.city, addr.region, addr.postalCode, addr.country]
@@ -391,88 +432,190 @@ export async function searchGleifByLocation({ countryCode = 'IN', city = '', nam
       notes: `Status: ${e.status || 'N/A'} | Jurisdiction: ${e.jurisdiction || 'N/A'}`
     });
   });
+
+  // Sort exact city matches to the top
+  if (cityLower) {
+    parsed.sort((a, b) => {
+      const am = a.address.toLowerCase().includes(cityLower) ? 0 : 1;
+      const bm = b.address.toLowerCase().includes(cityLower) ? 0 : 1;
+      return am - bm;
+    });
+  }
+
+  return parsed;
 }
 
 /* =========================================================
-   5. WIKIDATA SPARQL CORPORATE DIRECTORY (REVENUE, EMPLOYEES, CEO, FOUNDER — ZERO KEY)
+   5. WIKIDATA DIRECTORY (FAST INDEXED SPARQL + GUARANTEED CORS MEDIAWIKI FALLBACK)
    ========================================================= */
-export async function searchWikidataDirectory({ countryCode = 'IN', city = '', sectorId = 'all', limit = 45 }) {
+async function searchWikidataMediaWikiFallback({ countryName, city, sectorLabel, limit = 25 }) {
+  const cleanSector = sectorLabel.includes('All Sectors') ? 'company' : sectorLabel.split(',')[0];
+  const srsearch = [city, countryName, cleanSector, 'company'].filter(Boolean).join(' ');
+  const searchUrl =
+    `https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(srsearch)}` +
+    `&srlimit=${Math.min(limit, 30)}&format=json&origin=*`;
+
+  const sRes = await fetchWithTimeout(searchUrl, {}, 12000);
+  if (!sRes.ok) throw new Error(`Wikidata Search API HTTP ${sRes.status}`);
+  const sJson = await sRes.json();
+  const qids = (sJson.query?.search || []).map((x) => x.title).filter((id) => /^Q\d+$/.test(id));
+  if (!qids.length) return [];
+
+  const entUrl =
+    `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qids.slice(0, 25).join('|'))}` +
+    `&props=labels|descriptions|claims&languages=en&format=json&origin=*`;
+  const eRes = await fetchWithTimeout(entUrl, {}, 12000);
+  if (!eRes.ok) return [];
+  const eJson = await eRes.json();
+
+  const out = [];
+  for (const [qid, ent] of Object.entries(eJson.entities || {})) {
+    const label = ent.labels?.en?.value || '';
+    const desc = ent.descriptions?.en?.value || '';
+    if (!label) continue;
+    const claims = ent.claims || {};
+
+    // Filter out non-company articles (cities, people, lists)
+    const p31Ids = (claims.P31 || []).map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const looksLikeCompany =
+      p31Ids.some((id) => ['Q4830453', 'Q6881511', 'Q891723', 'Q783794', 'Q43229', 'Q163740', 'Q167037'].includes(id)) ||
+      /company|corporation|enterprise|bank|manufacturer|pharma|software|firm|business|conglomerate|limited/i.test(desc);
+    if (!looksLikeCompany) continue;
+
+    const website = claims.P856?.[0]?.mainsnak?.datavalue?.value || '';
+    const empRaw = claims.P1128?.[0]?.mainsnak?.datavalue?.value?.amount || '';
+    const emp = empRaw ? String(Math.abs(parseInt(empRaw, 10))) : '';
+    const revRaw = claims.P2139?.[0]?.mainsnak?.datavalue?.value?.amount || '';
+    const revNum = revRaw ? Math.abs(Number(revRaw)) : 0;
+    const revFmt = revNum
+      ? revNum >= 1e9
+        ? `${(revNum / 1e9).toFixed(2)} Billion`
+        : revNum >= 1e6
+        ? `${(revNum / 1e6).toFixed(1)} Million`
+        : revNum.toLocaleString()
+      : '';
+
+    out.push(
+      normalizeCompany({
+        id: `wd_${qid}`,
+        name: label,
+        sector: desc ? desc.slice(0, 55) : sectorLabel,
+        employees: emp,
+        turnover: revFmt,
+        address: [city, countryName].filter(Boolean).join(', '),
+        city,
+        country: countryName,
+        website,
+        regId: `WD:${qid}`,
+        source: 'Wikidata API'
+      })
+    );
+  }
+  return out;
+}
+
+export async function searchWikidataDirectory({ countryCode = 'IN', city = '', sectorId = 'all', limit = 40 }) {
   const cEntry = COUNTRY_WIKIDATA_MAP.find((c) => c.code === countryCode.toUpperCase()) || COUNTRY_WIKIDATA_MAP[0];
   const sector = DIRECTORY_SECTORS.find((s) => s.id === sectorId) || DIRECTORY_SECTORS[0];
 
-  const cityFilter = city.trim()
-    ? `FILTER(CONTAINS(LCASE(STR(?hqLabel)), "${city.trim().toLowerCase().replace(/"/g, '')}"))`
-    : '';
-  const sectorFilter = sector.wikidataHint
-    ? `FILTER(REGEX(LCASE(STR(?industryLabel)), "${sector.wikidataHint}"))`
-    : '';
-
-  const sparql = `
-    SELECT ?company ?companyLabel ?website ?hqLabel ?industryLabel ?employees ?revenue ?ceoLabel ?founderLabel WHERE {
-      ?company wdt:P31/wdt:P279* wd:Q4830453 .
-      ?company wdt:P17 wd:${cEntry.qid} .
-      OPTIONAL { ?company wdt:P856 ?website . }
-      OPTIONAL { ?company wdt:P159 ?hq . ?hq rdfs:label ?hqLabel . FILTER(LANG(?hqLabel) = "en") }
-      OPTIONAL { ?company wdt:P452 ?ind . ?ind rdfs:label ?industryLabel . FILTER(LANG(?industryLabel) = "en") }
-      OPTIONAL { ?company wdt:P1128 ?employees . }
-      OPTIONAL { ?company wdt:P2139 ?revenue . }
-      OPTIONAL { ?company wdt:P169 ?ceo . ?ceo rdfs:label ?ceoLabel . FILTER(LANG(?ceoLabel) = "en") }
-      OPTIONAL { ?company wdt:P112 ?founder . ?founder rdfs:label ?founderLabel . FILTER(LANG(?founderLabel) = "en") }
-      ${cityFilter}
-      ${sectorFilter}
-      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-    }
-    ORDER BY DESC(?revenue) DESC(?employees)
-    LIMIT ${Math.min(limit, 80)}
-  `;
-
-  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-  const res = await fetch(url, { headers: { Accept: 'application/sparql-results+json' } });
-  if (!res.ok) throw new Error(`Wikidata SPARQL busy or timed out (HTTP ${res.status})`);
-  const json = await res.json();
-
-  const grouped = new Map();
-  for (const row of json.results?.bindings || []) {
-    const qid = (row.company?.value || '').split('/').pop();
-    const label = row.companyLabel?.value || '';
-    if (!qid || !label || /^Q\d+$/.test(label)) continue;
-
-    if (!grouped.has(qid)) {
-      const revRaw = row.revenue?.value ? Number(row.revenue.value) : 0;
-      const revFmt = revRaw
-        ? revRaw >= 1e9
-          ? `${(revRaw / 1e9).toFixed(2)} Billion`
-          : revRaw >= 1e6
-          ? `${(revRaw / 1e6).toFixed(1)} Million`
-          : revRaw.toLocaleString()
-        : '';
-
-      grouped.set(qid, {
-        id: `wd_${qid}`,
-        name: label,
-        sector: row.industryLabel?.value || sector.label,
-        employees: row.employees?.value || '',
-        turnover: revFmt,
-        address: row.hqLabel?.value ? `${row.hqLabel.value}, ${cEntry.name}` : cEntry.name,
-        city: row.hqLabel?.value || city,
-        country: cEntry.code,
-        website: row.website?.value || '',
-        directors: [],
-        regId: `WD:${qid}`,
-        source: 'Wikidata SPARQL'
-      });
+  try {
+    // Resolve city QID first so SPARQL uses fast indexed P159 lookup instead of full-country label scan
+    let hqClause = `OPTIONAL { ?company wdt:P159 ?hq . }`;
+    if (city.trim()) {
+      const citySearch = await fetchWithTimeout(
+        `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(city.trim())}&language=en&limit=3&format=json&origin=*`,
+        {},
+        8000
+      );
+      const cityJson = citySearch.ok ? await citySearch.json() : null;
+      const cityQid = cityJson?.search?.[0]?.id;
+      if (cityQid && /^Q\d+$/.test(cityQid)) {
+        hqClause = `?company wdt:P159 wd:${cityQid} . BIND(wd:${cityQid} AS ?hq)`;
+      }
     }
 
-    const entry = grouped.get(qid);
-    if (row.ceoLabel?.value && !entry.directors.includes(`CEO: ${row.ceoLabel.value}`)) {
-      entry.directors.push(`CEO: ${row.ceoLabel.value}`);
+    const sparql = `
+      SELECT ?company ?companyLabel ?website ?hqLabel ?industryLabel ?employees ?revenue ?ceoLabel ?founderLabel WHERE {
+        VALUES ?type { wd:Q4830453 wd:Q6881511 wd:Q891723 wd:Q783794 }
+        ?company wdt:P31 ?type .
+        ?company wdt:P17 wd:${cEntry.qid} .
+        ${hqClause}
+        OPTIONAL { ?company wdt:P856 ?website . }
+        OPTIONAL { ?company wdt:P452 ?ind . }
+        OPTIONAL { ?company wdt:P1128 ?employees . }
+        OPTIONAL { ?company wdt:P2139 ?revenue . }
+        OPTIONAL { ?company wdt:P169 ?ceo . }
+        OPTIONAL { ?company wdt:P112 ?founder . }
+        SERVICE wikibase:label {
+          bd:serviceParam wikibase:language "en".
+          ?company rdfs:label ?companyLabel .
+          ?hq rdfs:label ?hqLabel .
+          ?ind rdfs:label ?industryLabel .
+          ?ceo rdfs:label ?ceoLabel .
+          ?founder rdfs:label ?founderLabel .
+        }
+      }
+      LIMIT ${Math.min(limit, 60)}
+    `;
+
+    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+    const res = await fetchWithTimeout(url, { headers: { Accept: 'application/sparql-results+json' } }, 12000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+
+    const grouped = new Map();
+    for (const row of json.results?.bindings || []) {
+      const qid = (row.company?.value || '').split('/').pop();
+      const label = row.companyLabel?.value || '';
+      if (!qid || !label || /^Q\d+$/.test(label)) continue;
+
+      if (!grouped.has(qid)) {
+        const revRaw = row.revenue?.value ? Number(row.revenue.value) : 0;
+        const revFmt = revRaw
+          ? revRaw >= 1e9
+            ? `${(revRaw / 1e9).toFixed(2)} Billion`
+            : revRaw >= 1e6
+            ? `${(revRaw / 1e6).toFixed(1)} Million`
+            : revRaw.toLocaleString()
+          : '';
+
+        grouped.set(qid, {
+          id: `wd_${qid}`,
+          name: label,
+          sector: row.industryLabel?.value || sector.label,
+          employees: row.employees?.value || '',
+          turnover: revFmt,
+          address: row.hqLabel?.value ? `${row.hqLabel.value}, ${cEntry.name}` : cEntry.name,
+          city: row.hqLabel?.value || city,
+          country: cEntry.code,
+          website: row.website?.value || '',
+          directors: [],
+          regId: `WD:${qid}`,
+          source: 'Wikidata SPARQL'
+        });
+      }
+
+      const entry = grouped.get(qid);
+      if (row.ceoLabel?.value && !entry.directors.includes(`CEO: ${row.ceoLabel.value}`)) {
+        entry.directors.push(`CEO: ${row.ceoLabel.value}`);
+      }
+      if (row.founderLabel?.value && !entry.directors.includes(`Founder: ${row.founderLabel.value}`)) {
+        entry.directors.push(`Founder: ${row.founderLabel.value}`);
+      }
     }
-    if (row.founderLabel?.value && !entry.directors.includes(`Founder: ${row.founderLabel.value}`)) {
-      entry.directors.push(`Founder: ${row.founderLabel.value}`);
-    }
+
+    const sparqlResults = [...grouped.values()].map(normalizeCompany);
+    if (sparqlResults.length > 0) return sparqlResults;
+  } catch {
+    // Fall back seamlessly to CORS-guaranteed Wikidata MediaWiki API
   }
 
-  return [...grouped.values()].map(normalizeCompany);
+  return searchWikidataMediaWikiFallback({
+    countryName: cEntry.name,
+    city,
+    sectorLabel: sector.label,
+    limit: 25
+  });
 }
 
 /* =========================================================
@@ -482,7 +625,6 @@ export async function enrichCompanyRecord(company, onProgress) {
   const c = normalizeCompany(company);
   const logs = [];
 
-  // Step 1: Direct Website Deep Crawl (emails, phones, socials, team/directors, tech stack)
   if (c.domain) {
     if (onProgress) onProgress(`Crawling ${c.domain} directly...`);
     try {
@@ -501,13 +643,14 @@ export async function enrichCompanyRecord(company, onProgress) {
     }
   }
 
-  // Step 2: Optional AbstractAPI Company Enrichment v2 (Revenue, Employees, LinkedIn, Contacts)
   const absKey = getOpt('abstractCompanyKey');
   if (absKey && c.domain) {
     if (onProgress) onProgress(`Checking AbstractAPI Company Enrichment for ${c.domain}...`);
     try {
-      const r = await fetch(
-        `https://companyenrichment.abstractapi.com/v2?api_key=${encodeURIComponent(absKey)}&domain=${encodeURIComponent(c.domain)}`
+      const r = await fetchWithTimeout(
+        `https://companyenrichment.abstractapi.com/v2?api_key=${encodeURIComponent(absKey)}&domain=${encodeURIComponent(c.domain)}`,
+        {},
+        10000
       );
       if (r.ok) {
         const d = await r.json();
@@ -527,15 +670,16 @@ export async function enrichCompanyRecord(company, onProgress) {
     }
   }
 
-  // Step 3: Optional People Data Labs (PDL) Company Enrich
   const pdlKey = getOpt('pdlApiKey');
   if (pdlKey && (c.domain || c.name)) {
     if (onProgress) onProgress('Checking People Data Labs Company API...');
     try {
       const qs = c.domain ? `website=${encodeURIComponent(c.domain)}` : `name=${encodeURIComponent(c.name)}`;
-      const r = await fetch(`https://api.peopledatalabs.com/v5/company/enrich?${qs}`, {
-        headers: { 'X-Api-Key': pdlKey }
-      });
+      const r = await fetchWithTimeout(
+        `https://api.peopledatalabs.com/v5/company/enrich?${qs}`,
+        { headers: { 'X-Api-Key': pdlKey } },
+        10000
+      );
       if (r.ok) {
         const d = await r.json();
         if (d.employee_count) {
@@ -551,7 +695,6 @@ export async function enrichCompanyRecord(company, onProgress) {
     }
   }
 
-  // Step 4: Hunter 13-Key Domain Search (if domain exists and emails < 3)
   if (c.domain && c.emails.length < 3) {
     if (onProgress) onProgress(`Checking Hunter Domain Search for ${c.domain}...`);
     try {
@@ -570,7 +713,6 @@ export async function enrichCompanyRecord(company, onProgress) {
     }
   }
 
-  // Step 5: GLEIF Legal Registration & SEC EDGAR Audited Turnover (if still missing regId or turnover)
   if (!c.regId) {
     try {
       const gleifHits = await apiManager.fetchGLEIFEntity(c.name);
@@ -641,7 +783,6 @@ export async function fetchStaticRepoDirectoryFile(fileName) {
     return arr.map(normalizeCompany);
   }
 
-  // Parse CSV directly in browser
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   if (lines.length < 2) return [];
   const parseLine = (line) => {
